@@ -1,0 +1,4 @@
+let x: Int = 10
+let y: Int = 20
+
+print(x + y)

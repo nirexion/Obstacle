@@ -1,0 +1,6 @@
+{
+  "name": "OBSTACLE Language Workbench & Compiler",
+  "description": "Compiler engineering environment, lexer, parser, static type checker, OBIR generator, interpreter, and formal specification for the OBSTACLE (.obs) programming language.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

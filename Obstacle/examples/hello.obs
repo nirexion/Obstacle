@@ -1,0 +1,7 @@
+module HelloWorld
+
+fn main() -> Void:
+    let name: String = "OBSTACLE"
+    print("Welcome to " + name)
+
+main()

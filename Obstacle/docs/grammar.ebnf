@@ -1,0 +1,118 @@
+(* ========================================================================== *)
+(* OBSTACLE Programming Language — Formal EBNF Grammar (v0.1.0)               *)
+(* File Extension: .obs | Intermediate Representation: OBIR                   *)
+(* ========================================================================== *)
+
+program            = { NEWLINE } , [ module_decl ] , { top_level_stmt } , EOF ;
+
+module_decl        = "module" , IDENTIFIER , NEWLINE ;
+
+top_level_stmt     = fn_decl
+                   | type_decl
+                   | statement ;
+
+(* --- Declarations --- *)
+
+fn_decl            = "fn" , IDENTIFIER , "(" , [ param_list ] , ")" , [ "->" , type_expr ] , ":" , NEWLINE ,
+                     INDENT , { statement } , DEDENT ;
+
+param_list         = param , { "," , param } ;
+param              = IDENTIFIER , ":" , type_expr ;
+
+type_decl          = "type" , IDENTIFIER , ":" , NEWLINE ,
+                     INDENT , field_decl , { field_decl } , DEDENT ;
+
+field_decl         = IDENTIFIER , ":" , type_expr , NEWLINE ;
+
+var_decl           = ( "let" | "mut" ) , IDENTIFIER , [ ":" , type_expr ] , "=" , expression , NEWLINE ;
+
+(* --- Type Expressions --- *)
+
+type_expr          = base_type , [ "[" , type_arg_list , "]" ] ;
+type_arg_list      = type_expr , { "," , type_expr } ;
+
+base_type          = "Int" | "Int8" | "Int16" | "Int32" | "Int64"
+                   | "Float" | "Float16" | "Float32" | "Float64"
+                   | "Bool" | "String" | "Char" | "Byte" | "Void"
+                   | "List" | "Array" | "Map" | "Set" | "Tuple"
+                   | "Optional" | "Result" | "Tensor"
+                   | IDENTIFIER ;
+
+(* --- Statements --- *)
+
+statement          = var_decl
+                   | assignment_stmt
+                   | if_stmt
+                   | for_stmt
+                   | while_stmt
+                   | return_stmt
+                   | break_stmt
+                   | continue_stmt
+                   | expr_stmt ;
+
+assignment_stmt    = lvalue , assign_op , expression , NEWLINE ;
+lvalue             = IDENTIFIER , { "." , IDENTIFIER | "[" , expression , "]" } ;
+assign_op          = "=" | "+=" | "-=" | "*=" | "/=" ;
+
+if_stmt            = "if" , expression , ":" , NEWLINE ,
+                     INDENT , { statement } , DEDENT ,
+                     { "elif" , expression , ":" , NEWLINE , INDENT , { statement } , DEDENT } ,
+                     [ "else" , ":" , NEWLINE , INDENT , { statement } , DEDENT ] ;
+
+for_stmt           = "for" , IDENTIFIER , "in" , expression , ":" , NEWLINE ,
+                     INDENT , { statement } , DEDENT ;
+
+while_stmt         = "while" , expression , ":" , NEWLINE ,
+                     INDENT , { statement } , DEDENT ;
+
+return_stmt        = "return" , [ expression ] , NEWLINE ;
+break_stmt         = "break" , NEWLINE ;
+continue_stmt      = "continue" , NEWLINE ;
+expr_stmt          = expression , NEWLINE ;
+
+(* --- Expressions (Precedence climbing from lowest to highest) --- *)
+
+expression         = logic_or ;
+
+logic_or           = logic_and , { "or" , logic_and } ;
+logic_and          = logic_not , { "and" , logic_not } ;
+logic_not          = [ "not" ] , equality ;
+
+equality           = comparison , { ( "==" | "!=" ) , comparison } ;
+comparison         = additive , { ( "<" | "<=" | ">" | ">=" ) , additive } ;
+additive           = multiplicative , { ( "+" | "-" ) , multiplicative } ;
+multiplicative     = power , { ( "*" | "/" | "%" | "@" ) , power } ;
+power              = unary , [ "**" , power ] ;
+unary              = ( "-" | "+" ) , unary | postfix ;
+
+postfix            = primary , { call_suffix | member_suffix | index_suffix } ;
+call_suffix        = "(" , [ arg_list ] , ")" ;
+member_suffix      = "." , IDENTIFIER ;
+index_suffix       = "[" , expression , "]" ;
+
+arg_list           = argument , { "," , argument } ;
+argument           = [ IDENTIFIER , ":" ] , expression ;
+
+primary            = INT_LITERAL
+                   | FLOAT_LITERAL
+                   | STRING_LITERAL
+                   | BOOL_LITERAL
+                   | list_literal
+                   | tensor_literal
+                   | IDENTIFIER
+                   | "(" , expression , ")" ;
+
+list_literal       = "[" , [ expression , { "," , expression } ] , "]" ;
+tensor_literal     = "tensor" , "(" , expression , ")" ;
+
+(* --- Lexical Tokens --- *)
+
+IDENTIFIER         = ( letter | "_" ) , { letter | digit | "_" } ;
+INT_LITERAL        = digit , { digit | "_" } ;
+FLOAT_LITERAL      = digit , { digit | "_" } , "." , digit , { digit | "_" } , [ ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ] ;
+STRING_LITERAL     = '"' , { character - '"' | escape_seq } , '"' ;
+BOOL_LITERAL       = "true" | "false" ;
+NEWLINE            = "\n" ;
+INDENT             = (* lexical indentation increase token *) ;
+DEDENT             = (* lexical indentation decrease token *) ;
+EOF                = (* end of source stream *) ;
