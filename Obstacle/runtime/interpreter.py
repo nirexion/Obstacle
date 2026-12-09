@@ -1,35 +1,10 @@
-"""OBSTACLE Runtime Environment, Tensor Engine prototype, and Tree-Walk Interpreter."""
+"""OBSTACLE Runtime Environment, Tensor Engine prototype, and OBIR Virtual Machine Interpreter."""
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from compiler.diagnostics.errors import ObstacleRuntimeError
-from compiler.parser.ast_nodes import (
-    ASTNode,
-    Program,
-    FnDecl,
-    TypeDecl,
-    VarDecl,
-    AssignStmt,
-    IfStmt,
-    ForStmt,
-    WhileStmt,
-    ReturnStmt,
-    ExprStmt,
-    LiteralExpr,
-    IdentifierExpr,
-    BinaryExpr,
-    UnaryExpr,
-    CallExpr,
-    MemberExpr,
-    IndexExpr,
-    ListExpr,
-    TensorExpr,
-)
-
-
-class _ReturnSignal(Exception):
-    def __init__(self, value: Any) -> None:
-        self.value = value
+from compiler.ir.obir import OBIRGenerator, OBIRInstruction, OBIRModule
+from compiler.parser.ast_nodes import Program
 
 
 @dataclass
@@ -47,7 +22,7 @@ class ObstacleTensor:
 
     def __init__(self, data: Any) -> None:
         if isinstance(data, ObstacleTensor):
-            self.data = data.data
+            self.data = list(data.data)
         elif isinstance(data, list):
             self.data = [float(x) if isinstance(x, (int, float)) else x for x in data]
         else:
@@ -102,8 +77,8 @@ def format_obstacle_value(val: Any) -> str:
     return str(val)
 
 
-class Environment:
-    def __init__(self, parent: Optional["Environment"] = None) -> None:
+class LexicalScope:
+    def __init__(self, parent: Optional["LexicalScope"] = None) -> None:
         self.parent = parent
         self.values: Dict[str, Any] = {}
         self.mutability: Dict[str, bool] = {}
@@ -112,36 +87,49 @@ class Environment:
         self.values[name] = value
         self.mutability[name] = mutable
 
-    def get(self, name: str, node: ASTNode, filename: str) -> Any:
+    def get(self, name: str, inst: OBIRInstruction, filename: str, source_line: Optional[str]) -> Any:
         if name in self.values:
             return self.values[name]
         if self.parent is not None:
-            return self.parent.get(name, node, filename)
+            return self.parent.get(name, inst, filename, source_line)
+        clean = name.lstrip("%")
         raise ObstacleRuntimeError(
-            f"Undefined identifier '{name}'",
-            line=node.line,
-            column=node.column,
+            f"Undefined identifier '{clean}'",
+            line=inst.line,
+            column=inst.column,
+            source_line=source_line,
             filename=filename,
         )
 
-    def assign(self, name: str, value: Any, node: ASTNode, filename: str) -> None:
+    def assign(
+        self,
+        name: str,
+        value: Any,
+        inst: OBIRInstruction,
+        filename: str,
+        source_line: Optional[str],
+    ) -> None:
         if name in self.values:
             if not self.mutability.get(name, False):
+                clean = name.lstrip("%")
                 raise ObstacleRuntimeError(
-                    f"Cannot reassign immutable variable '{name}' declared with 'let'",
-                    line=node.line,
-                    column=node.column,
+                    f"Cannot reassign immutable variable '{clean}' declared with 'let'",
+                    line=inst.line,
+                    column=inst.column,
+                    source_line=source_line,
                     filename=filename,
                 )
             self.values[name] = value
             return
         if self.parent is not None:
-            self.parent.assign(name, value, node, filename)
+            self.parent.assign(name, value, inst, filename, source_line)
             return
+        clean = name.lstrip("%")
         raise ObstacleRuntimeError(
-            f"Undefined variable '{name}' in assignment",
-            line=node.line,
-            column=node.column,
+            f"Undefined variable '{clean}' in assignment",
+            line=inst.line,
+            column=inst.column,
+            source_line=source_line,
             filename=filename,
         )
 
@@ -152,6 +140,7 @@ class ExecutionResult:
     return_value: Any = None
     globals_snapshot: Dict[str, str] = field(default_factory=dict)
     step_count: int = 0
+    executed_ir: bool = True
 
     @property
     def output_text(self) -> str:
@@ -164,237 +153,352 @@ class ExecutionResult:
             "return_value": format_obstacle_value(self.return_value),
             "globals": self.globals_snapshot,
             "step_count": self.step_count,
+            "executed_ir": self.executed_ir,
         }
 
 
 class Interpreter:
-    """Executes a parsed and type-checked OBSTACLE AST without delegating to Python eval()."""
+    """
+    OBSTACLE Virtual Machine Interpreter that executes generated OBIR (OBIRModule)
+    instructions directly using register frames, label jump tables, and lexical scopes.
+    """
 
-    MAX_STEPS = 50_000
+    MAX_STEPS = 100_000
 
     def __init__(self, source: str = "", filename: str = "<input>") -> None:
         self.source_lines = source.replace("\r\n", "\n").split("\n") if source else []
         self.filename = filename
-        self.global_env = Environment()
-        self.functions: Dict[str, FnDecl] = {}
-        self.types: Dict[str, TypeDecl] = {}
+        self.global_scope = LexicalScope()
         self.stdout: List[str] = []
         self.step_count = 0
+        self.module: Optional[OBIRModule] = None
+
+    def _source_line(self, line_num: int) -> Optional[str]:
+        if 1 <= line_num <= len(self.source_lines):
+            return self.source_lines[line_num - 1]
+        return None
 
     def execute(self, program: Program) -> ExecutionResult:
-        for stmt in program.statements:
-            self._exec_stmt(stmt, self.global_env)
+        """Compiles AST to OBIR and executes the resulting OBIRModule."""
+        obir_module = OBIRGenerator().generate(program)
+        return self.execute_obir(obir_module)
+
+    def execute_obir(self, obir_module: OBIRModule) -> ExecutionResult:
+        """Executes a compiled OBIRModule instruction stream directly."""
+        self.module = obir_module
+        ret_val = self._run_instruction_stream(
+            instructions=obir_module.entry_instructions,
+            initial_scope=self.global_scope,
+        )
 
         snapshot: Dict[str, str] = {}
-        for k, v in self.global_env.values.items():
-            snapshot[k] = format_obstacle_value(v)
+        for k, v in self.global_scope.values.items():
+            snapshot[k.lstrip("%")] = format_obstacle_value(v)
 
         return ExecutionResult(
             stdout=self.stdout,
+            return_value=ret_val,
             globals_snapshot=snapshot,
             step_count=self.step_count,
+            executed_ir=True,
         )
 
-    def _tick(self, node: ASTNode) -> None:
-        self.step_count += 1
-        if self.step_count > self.MAX_STEPS:
-            raise ObstacleRuntimeError(
-                f"Execution step budget ({self.MAX_STEPS} operations) exceeded — check for infinite recursion or loop",
-                line=node.line,
-                column=node.column,
-                filename=self.filename,
-            )
+    def _run_instruction_stream(
+        self,
+        instructions: List[OBIRInstruction],
+        initial_scope: LexicalScope,
+    ) -> Any:
+        registers: Dict[str, Any] = {}
+        current_scope = initial_scope
 
-    def _exec_stmt(self, node: ASTNode, env: Environment) -> None:
-        self._tick(node)
+        # Precompute label jump targets
+        label_table: Dict[str, int] = {}
+        for idx, inst in enumerate(instructions):
+            if inst.opcode == "LABEL" and inst.dest:
+                label_table[inst.dest] = idx
 
-        if isinstance(node, TypeDecl):
-            self.types[node.name] = node
-            return
+        def read_reg(reg_name: str, inst: OBIRInstruction) -> Any:
+            if reg_name in registers:
+                return registers[reg_name]
+            return current_scope.get(reg_name, inst, self.filename, self._source_line(inst.line))
 
-        if isinstance(node, FnDecl):
-            self.functions[node.name] = node
-            return
+        pc = 0
+        num_inst = len(instructions)
 
-        if isinstance(node, VarDecl):
-            val = self._eval_expr(node.initializer, env)
-            env.define(node.name, val, mutable=node.mutable)
-            return
+        while pc < num_inst:
+            inst = instructions[pc]
+            self.step_count += 1
+            if self.step_count > self.MAX_STEPS:
+                raise ObstacleRuntimeError(
+                    f"Execution step budget ({self.MAX_STEPS} OBIR instructions) exceeded — check for infinite recursion or loop",
+                    line=inst.line,
+                    column=inst.column,
+                    source_line=self._source_line(inst.line),
+                    filename=self.filename,
+                )
 
-        if isinstance(node, AssignStmt):
-            rhs = self._eval_expr(node.value, env)
-            if isinstance(node.target, IdentifierExpr):
-                name = node.target.name
-                if node.operator == "=":
-                    env.assign(name, rhs, node, self.filename)
+            op = inst.opcode
+
+            if op in ("LABEL", "NOOP"):
+                pc += 1
+                continue
+
+            if op == "HALT" or op == "RET_VOID":
+                return None
+
+            if op == "RET":
+                return read_reg(inst.operands[0], inst)
+
+            if op == "PUSH_SCOPE":
+                current_scope = LexicalScope(parent=current_scope)
+                pc += 1
+                continue
+
+            if op == "POP_SCOPE":
+                if current_scope.parent is not None:
+                    current_scope = current_scope.parent
+                pc += 1
+                continue
+
+            if op == "CONST_INT":
+                registers[inst.dest] = int(inst.operands[0])
+            elif op == "CONST_FLOAT":
+                registers[inst.dest] = float(inst.operands[0])
+            elif op == "CONST_STR":
+                registers[inst.dest] = inst.operands[0]
+            elif op == "CONST_BOOL":
+                registers[inst.dest] = inst.operands[0].lower() == "true"
+            elif op == "COPY":
+                registers[inst.dest] = read_reg(inst.operands[0], inst)
+            elif op == "LET_BIND":
+                val = read_reg(inst.operands[0], inst)
+                current_scope.define(inst.dest, val, mutable=False)
+            elif op == "MUT_ALLOC":
+                val = read_reg(inst.operands[0], inst)
+                current_scope.define(inst.dest, val, mutable=True)
+            elif op == "LOAD":
+                var_name = inst.operands[0]
+                registers[inst.dest] = current_scope.get(
+                    var_name, inst, self.filename, self._source_line(inst.line)
+                )
+            elif op == "STORE":
+                val = read_reg(inst.operands[0], inst)
+                current_scope.assign(
+                    inst.dest, val, inst, self.filename, self._source_line(inst.line)
+                )
+            elif op == "UNARY_OP":
+                u_op = inst.operands[0]
+                operand_val = read_reg(inst.operands[1], inst)
+                if u_op == "not":
+                    registers[inst.dest] = not bool(operand_val)
+                elif u_op == "-":
+                    if isinstance(operand_val, ObstacleTensor):
+                        registers[inst.dest] = operand_val._elementwise(-1.0, lambda a, b: a * b)
+                    else:
+                        registers[inst.dest] = -operand_val
                 else:
-                    curr = env.get(name, node.target, self.filename)
-                    op = node.operator[0]
-                    updated = self._apply_binary_op(op, curr, rhs, node)
-                    env.assign(name, updated, node, self.filename)
-            elif isinstance(node.target, MemberExpr):
-                obj = self._eval_expr(node.target.object_expr, env)
+                    registers[inst.dest] = +operand_val
+            elif op in (
+                "ADD",
+                "SUB",
+                "MUL",
+                "DIV",
+                "MOD",
+                "POW",
+                "MATMUL",
+                "CMP_EQ",
+                "CMP_NEQ",
+                "CMP_LT",
+                "CMP_LTE",
+                "CMP_GT",
+                "CMP_GTE",
+            ):
+                left_val = read_reg(inst.operands[0], inst)
+                right_val = read_reg(inst.operands[1], inst)
+                registers[inst.dest] = self._apply_obir_binary(op, left_val, right_val, inst)
+            elif op == "BRANCH_FALSE":
+                cond_val = read_reg(inst.operands[0], inst)
+                target_label = inst.operands[1]
+                if not bool(cond_val):
+                    pc = label_table[target_label]
+                    continue
+            elif op == "BRANCH_TRUE":
+                cond_val = read_reg(inst.operands[0], inst)
+                target_label = inst.operands[1]
+                if bool(cond_val):
+                    pc = label_table[target_label]
+                    continue
+            elif op == "JUMP":
+                target_label = inst.operands[0]
+                pc = label_table[target_label]
+                continue
+            elif op == "LIST_NEW":
+                registers[inst.dest] = [read_reg(r, inst) for r in inst.operands]
+            elif op == "TENSOR_NEW":
+                raw = read_reg(inst.operands[0], inst)
+                try:
+                    registers[inst.dest] = ObstacleTensor(raw)
+                except Exception as exc:
+                    raise ObstacleRuntimeError(
+                        str(exc),
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
+                        filename=self.filename,
+                    ) from exc
+            elif op == "ITER_LEN":
+                seq = read_reg(inst.operands[0], inst)
+                items = seq.data if isinstance(seq, ObstacleTensor) else seq
+                if not isinstance(items, list):
+                    raise ObstacleRuntimeError(
+                        "For-loop target is not iterable",
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
+                        filename=self.filename,
+                    )
+                registers[inst.dest] = len(items)
+            elif op == "INDEX_GET":
+                obj = read_reg(inst.operands[0], inst)
+                idx = read_reg(inst.operands[1], inst)
+                target_list = obj.data if isinstance(obj, ObstacleTensor) else obj
+                if isinstance(target_list, list) and isinstance(idx, int):
+                    if 0 <= idx < len(target_list):
+                        registers[inst.dest] = target_list[idx]
+                    else:
+                        raise ObstacleRuntimeError(
+                            f"Index {idx} out of bounds for length {len(target_list)}",
+                            line=inst.line,
+                            column=inst.column,
+                            source_line=self._source_line(inst.line),
+                            filename=self.filename,
+                        )
+                else:
+                    raise ObstacleRuntimeError(
+                        "Invalid index operation",
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
+                        filename=self.filename,
+                    )
+            elif op == "INDEX_SET":
+                obj = read_reg(inst.dest, inst)
+                idx = read_reg(inst.operands[0], inst)
+                val = read_reg(inst.operands[1], inst)
+                if isinstance(obj, list) and isinstance(idx, int):
+                    if 0 <= idx < len(obj):
+                        obj[idx] = val
+                    else:
+                        raise ObstacleRuntimeError(
+                            f"Index {idx} out of bounds for assignment",
+                            line=inst.line,
+                            column=inst.column,
+                            source_line=self._source_line(inst.line),
+                            filename=self.filename,
+                        )
+                else:
+                    raise ObstacleRuntimeError(
+                        "Invalid index assignment target",
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
+                        filename=self.filename,
+                    )
+            elif op == "GET_FIELD":
+                obj = read_reg(inst.operands[0], inst)
+                prop_name = inst.operands[1]
                 if isinstance(obj, ObstacleStructInstance):
-                    obj.fields[node.target.property_name] = rhs
+                    if prop_name in obj.fields:
+                        registers[inst.dest] = obj.fields[prop_name]
+                    else:
+                        raise ObstacleRuntimeError(
+                            f"Field '{prop_name}' does not exist on '{obj.type_name}'",
+                            line=inst.line,
+                            column=inst.column,
+                            source_line=self._source_line(inst.line),
+                            filename=self.filename,
+                        )
+                elif isinstance(obj, ObstacleTensor):
+                    if prop_name == "shape":
+                        registers[inst.dest] = obj.shape
+                    elif prop_name == "size":
+                        registers[inst.dest] = obj.size
+                    elif prop_name == "ndim":
+                        registers[inst.dest] = obj.ndim
+                    else:
+                        raise ObstacleRuntimeError(
+                            f"Cannot access property '{prop_name}' on Tensor",
+                            line=inst.line,
+                            column=inst.column,
+                            source_line=self._source_line(inst.line),
+                            filename=self.filename,
+                        )
+                else:
+                    raise ObstacleRuntimeError(
+                        f"Cannot access property '{prop_name}'",
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
+                        filename=self.filename,
+                    )
+            elif op == "SET_FIELD":
+                obj = read_reg(inst.dest, inst)
+                prop_name = inst.operands[0]
+                val = read_reg(inst.operands[1], inst)
+                if isinstance(obj, ObstacleStructInstance):
+                    obj.fields[prop_name] = val
                 else:
                     raise ObstacleRuntimeError(
                         "Cannot assign property on non-struct value",
-                        line=node.line,
-                        column=node.column,
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
                         filename=self.filename,
                     )
-            elif isinstance(node.target, IndexExpr):
-                arr = self._eval_expr(node.target.object_expr, env)
-                idx = self._eval_expr(node.target.index_expr, env)
-                if isinstance(arr, list) and isinstance(idx, int):
-                    arr[idx] = rhs
-            return
+            elif op == "CALL":
+                callee_name = inst.operands[0]
+                raw_args = inst.operands[1:]
+                arg_vals: List[Any] = []
+                arg_names: List[Optional[str]] = []
+                for raw_arg in raw_args:
+                    if "=" in raw_arg and not raw_arg.startswith("%"):
+                        k, r = raw_arg.split("=", 1)
+                        arg_names.append(k)
+                        arg_vals.append(read_reg(r, inst))
+                    else:
+                        arg_names.append(None)
+                        arg_vals.append(read_reg(raw_arg, inst))
 
-        if isinstance(node, IfStmt):
-            for branch in node.branches:
-                cond_val = self._eval_expr(branch.condition, env)
-                if bool(cond_val):
-                    branch_env = Environment(parent=env)
-                    for s in branch.body:
-                        self._exec_stmt(s, branch_env)
-                    return
-            if node.else_body is not None:
-                else_env = Environment(parent=env)
-                for s in node.else_body:
-                    self._exec_stmt(s, else_env)
-            return
+                registers[inst.dest] = self._exec_call(callee_name, arg_vals, arg_names, inst)
 
-        if isinstance(node, ForStmt):
-            iterable_val = self._eval_expr(node.iterable, env)
-            items = iterable_val.data if isinstance(iterable_val, ObstacleTensor) else iterable_val
-            if not isinstance(items, list):
-                raise ObstacleRuntimeError(
-                    "For-loop target is not iterable",
-                    line=node.line,
-                    column=node.column,
-                    filename=self.filename,
-                )
-            for item in items:
-                loop_env = Environment(parent=env)
-                loop_env.define(node.iterator_name, item, mutable=False)
-                for s in node.body:
-                    self._exec_stmt(s, loop_env)
-            return
-
-        if isinstance(node, WhileStmt):
-            while bool(self._eval_expr(node.condition, env)):
-                self._tick(node)
-                loop_env = Environment(parent=env)
-                for s in node.body:
-                    self._exec_stmt(s, loop_env)
-            return
-
-        if isinstance(node, ReturnStmt):
-            val = self._eval_expr(node.value, env) if node.value is not None else None
-            raise _ReturnSignal(val)
-
-        if isinstance(node, ExprStmt):
-            self._eval_expr(node.expression, env)
-            return
-
-    def _eval_expr(self, expr: ASTNode, env: Environment) -> Any:
-        self._tick(expr)
-
-        if isinstance(expr, LiteralExpr):
-            return expr.value
-
-        if isinstance(expr, IdentifierExpr):
-            return env.get(expr.name, expr, self.filename)
-
-        if isinstance(expr, ListExpr):
-            return [self._eval_expr(e, env) for e in expr.elements]
-
-        if isinstance(expr, TensorExpr):
-            raw = self._eval_expr(expr.data_expr, env)
-            try:
-                return ObstacleTensor(raw)
-            except Exception as exc:
-                raise ObstacleRuntimeError(
-                    str(exc), line=expr.line, column=expr.column, filename=self.filename
-                ) from exc
-
-        if isinstance(expr, UnaryExpr):
-            val = self._eval_expr(expr.operand, env)
-            if expr.operator == "not":
-                return not bool(val)
-            if expr.operator == "-":
-                if isinstance(val, ObstacleTensor):
-                    return val._elementwise(-1.0, lambda a, b: a * b)
-                return -val
-            if expr.operator == "+":
-                return +val
-
-        if isinstance(expr, BinaryExpr):
-            if expr.operator == "and":
-                left_val = self._eval_expr(expr.left, env)
-                return bool(left_val) and bool(self._eval_expr(expr.right, env))
-            if expr.operator == "or":
-                left_val = self._eval_expr(expr.left, env)
-                return bool(left_val) or bool(self._eval_expr(expr.right, env))
-
-            left_val = self._eval_expr(expr.left, env)
-            right_val = self._eval_expr(expr.right, env)
-            return self._apply_binary_op(expr.operator, left_val, right_val, expr)
-
-        if isinstance(expr, CallExpr):
-            return self._eval_call(expr, env)
-
-        if isinstance(expr, MemberExpr):
-            obj = self._eval_expr(expr.object_expr, env)
-            if isinstance(obj, ObstacleStructInstance):
-                if expr.property_name in obj.fields:
-                    return obj.fields[expr.property_name]
-                raise ObstacleRuntimeError(
-                    f"Field '{expr.property_name}' does not exist on '{obj.type_name}'",
-                    line=expr.line,
-                    column=expr.column,
-                    filename=self.filename,
-                )
-            if isinstance(obj, ObstacleTensor):
-                if expr.property_name == "shape":
-                    return obj.shape
-                if expr.property_name == "size":
-                    return obj.size
-                if expr.property_name == "ndim":
-                    return obj.ndim
-            raise ObstacleRuntimeError(
-                f"Cannot access property '{expr.property_name}'",
-                line=expr.line,
-                column=expr.column,
-                filename=self.filename,
-            )
-
-        if isinstance(expr, IndexExpr):
-            obj = self._eval_expr(expr.object_expr, env)
-            idx = self._eval_expr(expr.index_expr, env)
-            target_list = obj.data if isinstance(obj, ObstacleTensor) else obj
-            if isinstance(target_list, list) and isinstance(idx, int):
-                if 0 <= idx < len(target_list):
-                    return target_list[idx]
-                raise ObstacleRuntimeError(
-                    f"Index {idx} out of bounds for length {len(target_list)}",
-                    line=expr.line,
-                    column=expr.column,
-                    filename=self.filename,
-                )
-            raise ObstacleRuntimeError(
-                "Invalid index operation",
-                line=expr.line,
-                column=expr.column,
-                filename=self.filename,
-            )
+            pc += 1
 
         return None
 
-    def _apply_binary_op(self, op: str, left: Any, right: Any, node: ASTNode) -> Any:
+    def _apply_obir_binary(self, opcode: str, left: Any, right: Any, inst: OBIRInstruction) -> Any:
+        op_symbol_map = {
+            "ADD": "+",
+            "SUB": "-",
+            "MUL": "*",
+            "DIV": "/",
+            "MOD": "%",
+            "POW": "**",
+            "MATMUL": "@",
+            "CMP_EQ": "==",
+            "CMP_NEQ": "!=",
+            "CMP_LT": "<",
+            "CMP_LTE": "<=",
+            "CMP_GT": ">",
+            "CMP_GTE": ">=",
+        }
+        op = op_symbol_map[opcode]
         try:
             if isinstance(left, ObstacleTensor) or isinstance(right, ObstacleTensor):
-                t_left = left if isinstance(left, ObstacleTensor) else ObstacleTensor([left] * len(right.data))
+                t_left = (
+                    left
+                    if isinstance(left, ObstacleTensor)
+                    else ObstacleTensor([left] * len(right.data))
+                )
                 if op == "+":
                     return t_left._elementwise(right, lambda a, b: a + b)
                 if op == "-":
@@ -409,8 +513,6 @@ class Interpreter:
                     return t_left.matmul(right)
 
             if op == "+":
-                if isinstance(left, str) and isinstance(right, str):
-                    return left + right
                 return left + right
             if op == "-":
                 return left - right
@@ -420,8 +522,9 @@ class Interpreter:
                 if right == 0:
                     raise ObstacleRuntimeError(
                         "Division by zero",
-                        line=node.line,
-                        column=node.column,
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
                         filename=self.filename,
                     )
                 if isinstance(left, int) and isinstance(right, int) and left % right == 0:
@@ -431,8 +534,9 @@ class Interpreter:
                 if right == 0:
                     raise ObstacleRuntimeError(
                         "Modulo by zero",
-                        line=node.line,
-                        column=node.column,
+                        line=inst.line,
+                        column=inst.column,
+                        source_line=self._source_line(inst.line),
                         filename=self.filename,
                     )
                 return left % right
@@ -455,31 +559,19 @@ class Interpreter:
         except Exception as exc:
             raise ObstacleRuntimeError(
                 f"Runtime error in '{op}': {exc}",
-                line=node.line,
-                column=node.column,
+                line=inst.line,
+                column=inst.column,
+                source_line=self._source_line(inst.line),
                 filename=self.filename,
             ) from exc
 
-        raise ObstacleRuntimeError(
-            f"Unsupported binary operator '{op}'",
-            line=node.line,
-            column=node.column,
-            filename=self.filename,
-        )
-
-    def _eval_call(self, expr: CallExpr, env: Environment) -> Any:
-        if not isinstance(expr.callee, IdentifierExpr):
-            raise ObstacleRuntimeError(
-                "Call target must be a function or custom type identifier",
-                line=expr.line,
-                column=expr.column,
-                filename=self.filename,
-            )
-
-        name = expr.callee.name
-        arg_vals = [self._eval_expr(a.value, env) for a in expr.args]
-
-        # Built-in standard library functions
+    def _exec_call(
+        self,
+        name: str,
+        arg_vals: List[Any],
+        arg_names: List[Optional[str]],
+        inst: OBIRInstruction,
+    ) -> Any:
         if name == "print":
             rendered = " ".join(format_obstacle_value(v) for v in arg_vals)
             self.stdout.append(rendered)
@@ -491,7 +583,13 @@ class Interpreter:
                 return list(range(int(arg_vals[0]), int(arg_vals[1])))
             if len(arg_vals) == 3:
                 return list(range(int(arg_vals[0]), int(arg_vals[1]), int(arg_vals[2])))
-            raise ObstacleRuntimeError("range() expects 1 to 3 integer arguments", expr.line, expr.column)
+            raise ObstacleRuntimeError(
+                "range() expects 1 to 3 integer arguments",
+                line=inst.line,
+                column=inst.column,
+                source_line=self._source_line(inst.line),
+                filename=self.filename,
+            )
         if name == "len":
             target = arg_vals[0]
             if isinstance(target, ObstacleTensor):
@@ -515,41 +613,37 @@ class Interpreter:
             target = arg_vals[0].data if isinstance(arg_vals[0], ObstacleTensor) else arg_vals[0]
             return max(target)
 
-        # Custom type construction
-        if name in self.types:
-            t_decl = self.types[name]
+        if self.module and name in self.module.types:
+            t_def = self.module.types[name]
             fields: Dict[str, Any] = {}
-            for idx, f_decl in enumerate(t_decl.fields):
-                if idx < len(expr.args):
-                    arg_obj = expr.args[idx]
-                    field_key = arg_obj.name if arg_obj.name else f_decl.name
-                    fields[field_key] = arg_vals[idx]
+            for idx, f_name in enumerate(t_def.field_names):
+                if idx < len(arg_vals):
+                    key = arg_names[idx] if arg_names[idx] else f_name
+                    fields[key] = arg_vals[idx]
             return ObstacleStructInstance(type_name=name, fields=fields)
 
-        # User-defined function execution
-        if name in self.functions:
-            fn_decl = self.functions[name]
-            if len(arg_vals) != len(fn_decl.params):
+        if self.module and name in self.module.functions:
+            fn_def = self.module.functions[name]
+            if len(arg_vals) != len(fn_def.params):
                 raise ObstacleRuntimeError(
-                    f"Function '{name}' expected {len(fn_decl.params)} arguments, got {len(arg_vals)}",
-                    line=expr.line,
-                    column=expr.column,
+                    f"Function '{name}' expected {len(fn_def.params)} arguments, got {len(arg_vals)}",
+                    line=inst.line,
+                    column=inst.column,
+                    source_line=self._source_line(inst.line),
                     filename=self.filename,
                 )
-            fn_env = Environment(parent=self.global_env)
-            for param, val in zip(fn_decl.params, arg_vals):
-                fn_env.define(param.name, val, mutable=False)
-
-            try:
-                for s in fn_decl.body:
-                    self._exec_stmt(s, fn_env)
-            except _ReturnSignal as sig:
-                return sig.value
-            return None
+            fn_scope = LexicalScope(parent=self.global_scope)
+            for p_name, val in zip(fn_def.params, arg_vals):
+                fn_scope.define(f"%{p_name}", val, mutable=False)
+            return self._run_instruction_stream(
+                instructions=fn_def.instructions,
+                initial_scope=fn_scope,
+            )
 
         raise ObstacleRuntimeError(
             f"Undefined function '{name}'",
-            line=expr.line,
-            column=expr.column,
+            line=inst.line,
+            column=inst.column,
+            source_line=self._source_line(inst.line),
             filename=self.filename,
         )

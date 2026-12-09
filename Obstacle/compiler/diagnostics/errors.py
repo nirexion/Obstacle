@@ -63,5 +63,9 @@ class SemanticError(ObstacleError):
     stage = "Semantic"
 
 
+class OBIRValidationError(ObstacleError):
+    stage = "OBIR"
+
+
 class ObstacleRuntimeError(ObstacleError):
     stage = "Runtime"

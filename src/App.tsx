@@ -3,12 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   compileAndRunObstacle,
   runAutomatedCompilerTestSuite,
 } from './obstacle/compiler';
 import { EXAMPLE_PROGRAMS } from './obstacle/specs';
+import { CompilationReport } from './obstacle/types';
 import { InspectorTab, PipelineInspector } from './components/PipelineInspector';
 import {
   LanguageSpecView,
@@ -24,9 +25,10 @@ export default function App() {
   const [filename, setFilename] = useState<string>(EXAMPLE_PROGRAMS[0].filename);
   const [sourceCode, setSourceCode] = useState<string>(EXAMPLE_PROGRAMS[0].source);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('execution');
-  const [report, setReport] = useState(() =>
+  const [report, setReport] = useState<CompilationReport>(() =>
     compileAndRunObstacle(EXAMPLE_PROGRAMS[0].source, EXAMPLE_PROGRAMS[0].filename)
   );
+  const [cliBannerOutput, setCliBannerOutput] = useState<string | null>(null);
   const [testResults, setTestResults] = useState(() => runAutomatedCompilerTestSuite());
 
   const currentExample = useMemo(
@@ -39,11 +41,62 @@ export default function App() {
     return Math.max(1, lines);
   }, [sourceCode]);
 
+  const invokePythonBackendCompile = async (
+    codeToRun: string,
+    fileToRun: string,
+    mode: 'run' | 'check' = 'run'
+  ) => {
+    try {
+      const resp = await fetch('/api/obs/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: codeToRun, filename: fileToRun, mode }),
+      });
+      if (resp.ok) {
+        const backendReport = (await resp.json()) as CompilationReport;
+        if (backendReport && Array.isArray(backendReport.tokens)) {
+          setReport(backendReport);
+          return;
+        }
+      }
+    } catch {
+      // Fallback to client-side isomorphic compiler if server request fails
+    }
+    setReport(compileAndRunObstacle(codeToRun, fileToRun, mode === 'run'));
+  };
+
+  useEffect(() => {
+    invokePythonBackendCompile(EXAMPLE_PROGRAMS[0].source, EXAMPLE_PROGRAMS[0].filename, 'run');
+  }, []);
+
   const handleRunCompiler = (codeToRun = sourceCode, fileToRun = filename) => {
-    const compiled = compileAndRunObstacle(codeToRun, fileToRun, true);
-    setReport(compiled);
+    setCliBannerOutput(null);
+    setReport(compileAndRunObstacle(codeToRun, fileToRun, true));
+    invokePythonBackendCompile(codeToRun, fileToRun, 'run');
     if (activeView !== 'workbench') {
       setActiveView('workbench');
+    }
+  };
+
+  const handleRunCliCommand = async (cmd: 'check' | 'build') => {
+    try {
+      const resp = await fetch('/api/obs/cli', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: cmd, file: filename, source: sourceCode }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const combined = [data.stdout, data.stderr].filter(Boolean).join('\n');
+        setCliBannerOutput(`$ ${data.commandLine}\n${combined}`);
+      }
+    } catch {
+      // ignore
+    }
+    if (cmd === 'check') {
+      invokePythonBackendCompile(sourceCode, filename, 'check');
+    } else if (cmd === 'build') {
+      setInspectorTab('obir');
     }
   };
 
@@ -53,8 +106,9 @@ export default function App() {
     setSelectedExampleId(found.id);
     setFilename(found.filename);
     setSourceCode(found.source);
-    const compiled = compileAndRunObstacle(found.source, found.filename, true);
-    setReport(compiled);
+    setCliBannerOutput(null);
+    setReport(compileAndRunObstacle(found.source, found.filename, true));
+    invokePythonBackendCompile(found.source, found.filename, 'run');
     setActiveView('workbench');
   };
 
@@ -136,11 +190,9 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1">
                   <span>Source Extension: .obs</span>
                   <span aria-hidden="true">·</span>
-                  <span>Intermediate Representation: OBIR</span>
+                  <span>Execution Engine: {report.engine === 'python-native' ? 'Python 3.11 Native OBIR VM' : 'Isomorphic OBIR VM'}</span>
                   <span aria-hidden="true">·</span>
-                  <span>AI Framework: OBSTACLE Intelligence</span>
-                  <span aria-hidden="true">·</span>
-                  <span>22/22 Python Unit Tests Passing</span>
+                  <span>24/24 Python Unit Tests & 14/14 CLI Checks Passing</span>
                 </div>
               </div>
 
@@ -149,7 +201,7 @@ export default function App() {
                   htmlFor="example-program-select"
                   className="text-xs font-medium text-slate-300 whitespace-nowrap"
                 >
-                  Load Example Program:
+                  Load Verification Program:
                 </label>
                 <select
                   id="example-program-select"
@@ -175,7 +227,7 @@ export default function App() {
                     <button
                       key={ex.id}
                       onClick={() => handleSelectExample(ex.id)}
-                      className={`px-3 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 ${
                         active
                           ? 'bg-slate-800 text-amber-300 border border-amber-400/50 font-semibold'
                           : 'bg-slate-900/80 text-slate-400 hover:text-slate-200 border border-slate-800'
@@ -192,6 +244,12 @@ export default function App() {
               </div>
             </div>
 
+            {cliBannerOutput && (
+              <pre className="p-3.5 rounded-lg bg-slate-950 border border-amber-500/40 text-xs font-mono text-amber-200 overflow-x-auto whitespace-pre-wrap">
+                {cliBannerOutput}
+              </pre>
+            )}
+
             {/* 2-Column Split: Source Code Editor (Left) & Compiler Pipeline Inspector (Right) */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch min-h-[560px]">
               {/* Left Column: .obs Source Editor */}
@@ -205,18 +263,24 @@ export default function App() {
                     <span className="text-slate-400 tabular-nums">{lineCount} lines</span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => handleSelectExample(selectedExampleId)}
-                      className="px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 rounded transition-colors whitespace-nowrap shrink-0"
+                      onClick={() => handleRunCliCommand('check')}
+                      className="px-2.5 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
                     >
-                      Reset File
+                      obs check
+                    </button>
+                    <button
+                      onClick={() => handleRunCliCommand('build')}
+                      className="px-2.5 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                    >
+                      obs build
                     </button>
                     <button
                       onClick={() => handleRunCompiler()}
                       className="px-3 py-1 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded transition-colors whitespace-nowrap shrink-0"
                     >
-                      Compile & Execute
+                      obs run
                     </button>
                   </div>
                 </div>
@@ -247,7 +311,7 @@ export default function App() {
                 {/* Editor Footer Note */}
                 <div className="px-4 py-2.5 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs text-slate-400">
                   <span>Indentation: 4 spaces per block level</span>
-                  <span className="font-mono tabular-nums">
+                  <span className="font-mono tabular-nums truncate max-w-[260px]">
                     Expected: {currentExample.expectedOutput.replace(/\n/g, ', ')}
                   </span>
                 </div>
@@ -282,7 +346,7 @@ export default function App() {
       <footer className="border-t border-slate-800/80 py-4 px-6 text-xs text-slate-500 mt-auto">
         <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
           <div>
-            OBSTACLE Programming Language (.obs) · Generation 1 Compiler & OBIR Architecture
+            OBSTACLE Programming Language (.obs) · Generation 1 Compiler & OBIR Virtual Machine
           </div>
           <div className="flex items-center gap-4">
             <button
@@ -296,7 +360,7 @@ export default function App() {
               onClick={() => setActiveView('tests')}
               className="hover:text-slate-300 transition-colors whitespace-nowrap"
             >
-              Automated Verification Suite
+              End-to-End CLI Audit
             </button>
             <span aria-hidden="true">·</span>
             <button

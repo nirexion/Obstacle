@@ -1,0 +1,89 @@
+name: OBSTACLE CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  verify-compiler-and-workbench:
+    name: Verify Python Compiler, OBIR VM & TypeScript Workbench
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python test dependencies
+        run: |
+          python3 -m pip install --upgrade pip setuptools wheel
+          python3 -m pip install -r Obstacle/requirements.txt
+
+      - name: Run Python compiler and OBIR reliability unit tests
+        run: |
+          PYTHONPATH=Obstacle python3 -m unittest discover -s Obstacle/tests -p "test_*.py" -v
+          PYTHONPATH=Obstacle pytest Obstacle/tests -v
+
+      - name: Clean-install obstacle-lang package into isolated prefix
+        run: |
+          bash scripts/install.sh --prefix /tmp/obs-ci-env --artifacts-dir dist/releases
+          export PATH="/tmp/obs-ci-env/bin:$PATH"
+          cd /tmp
+          PYTHONPATH="" obs --version
+          PYTHONPATH="" obs --help
+          PYTHONPATH="" obs test
+
+      - name: Run end-to-end .obs example programs via installed obs CLI
+        run: |
+          export PATH="/tmp/obs-ci-env/bin:$PATH"
+          for prog in hello.obs acceptance_sum.obs factorial.obs loops.obs variables_reassignment.obs arithmetic_precedence.obs conditionals.obs nested_blocks.obs; do
+            echo "==> Verifying Obstacle/examples/${prog}"
+            PYTHONPATH="" obs check "Obstacle/examples/${prog}"
+            PYTHONPATH="" obs run "Obstacle/examples/${prog}"
+          done
+
+      - name: Validate OBIR build, execution, and malformed OBIR rejection
+        run: |
+          export PATH="/tmp/obs-ci-env/bin:$PATH"
+          mkdir -p /tmp/obir-verify
+          for prog in hello.obs factorial.obs nested_blocks.obs; do
+            obir_out="/tmp/obir-verify/${prog%.obs}.obir"
+            PYTHONPATH="" obs build "Obstacle/examples/${prog}" -o "${obir_out}"
+            PYTHONPATH="" obs check "${obir_out}"
+            out_src="$(PYTHONPATH="" obs run "Obstacle/examples/${prog}")"
+            out_ir="$(PYTHONPATH="" obs run "${obir_out}")"
+            test "${out_src}" = "${out_ir}"
+          done
+          # Verify malformed OBIR is rejected safely with exit code 1
+          printf '# OBIR v0.1.0\n# --- OBIR JSON PAYLOAD ---\n# {"obir_version":"0.1.0","module":"Bad","functions":[],"instructions":[{"op":"INVALID","dst":null,"args":[],"line":1,"column":1}]}\n' > /tmp/obir-verify/malformed.obir
+          if PYTHONPATH="" obs run /tmp/obir-verify/malformed.obir 2>/dev/null; then
+            echo "ERROR: malformed.obir should have been rejected" >&2
+            exit 1
+          fi
+
+      - name: Install Node.js dependencies and run TypeScript tests
+        run: |
+          npm ci
+          npx --yes tsx --test src/obstacle/compiler.test.ts
+          npm run build
+
+      - name: Upload release distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: obstacle-lang-0.1.0-release-artifacts
+          path: |
+            dist/releases/obstacle-lang-0.1.0.tar.gz
+            dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+          if-no-files-found: error

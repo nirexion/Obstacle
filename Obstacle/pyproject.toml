@@ -1,21 +1,54 @@
 [build-system]
-requires = ["setuptools>=65.0"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "obstacle-lang"
 version = "0.1.0"
-description = "OBSTACLE (.obs) Programming Language Compiler, OBIR Generator, and Runtime"
+description = "OBSTACLE Generation 1 Programming Language Compiler, Static Type Checker, and OBIR Virtual Machine"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "Apache-2.0"}
 authors = [
-  {name = "OBSTACLE Language Engineering Team"}
+    {name = "OBSTACLE Language Engineering Team"}
+]
+keywords = ["obstacle", "compiler", "obir", "programming-language", "vm", "type-checker"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Compilers",
+    "Topic :: Software Development :: Interpreters",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.4",
+]
+ai = [
+    "numpy==2.1.3",
 ]
 
 [project.scripts]
 obs = "cli.obs:main"
 
+[tool.setuptools]
+packages = [
+    "compiler",
+    "compiler.diagnostics",
+    "compiler.lexer",
+    "compiler.parser",
+    "compiler.semantic",
+    "compiler.ir",
+    "runtime",
+    "cli",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-python_files = ["test_*.py"]
+pythonpath = ["."]

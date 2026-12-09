@@ -5,6 +5,7 @@ from .errors import (
     LexError,
     ParseError,
     SemanticError,
+    OBIRValidationError,
     ObstacleRuntimeError,
     SourceLocation,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "LexError",
     "ParseError",
     "SemanticError",
+    "OBIRValidationError",
     "ObstacleRuntimeError",
     "SourceLocation",
 ]

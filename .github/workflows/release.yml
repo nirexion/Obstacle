@@ -1,0 +1,45 @@
+name: OBSTACLE Release Packaging
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-release-artifacts:
+    name: Build & Verify obstacle-lang v0.1.0 Release Artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build sdist and wheel release artifacts
+        run: |
+          bash scripts/install.sh --prefix /tmp/obs-release-env --artifacts-dir dist/releases
+          ls -lh dist/releases/
+
+      - name: Verify wheel installation in a clean Python virtual environment
+        run: |
+          python3 -m venv /tmp/clean-venv
+          /tmp/clean-venv/bin/pip install dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+          cd /tmp
+          PYTHONPATH="" /tmp/clean-venv/bin/obs --version
+          PYTHONPATH="" /tmp/clean-venv/bin/obs run "${GITHUB_WORKSPACE}/Obstacle/examples/hello.obs"
+
+      - name: Upload downloadable release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: obstacle-lang-v0.1.0-distributions
+          path: |
+            dist/releases/obstacle-lang-0.1.0.tar.gz
+            dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+          if-no-files-found: error

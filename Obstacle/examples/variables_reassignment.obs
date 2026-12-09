@@ -1,0 +1,13 @@
+module VariablesDemo
+
+let language: String = "OBSTACLE"
+let version: Int = 1
+mut score: Int = 100
+
+score = score + 50
+score += 25
+score -= 15
+score *= 2
+
+print(language + " v" + str(version))
+print("Final score: " + str(score))

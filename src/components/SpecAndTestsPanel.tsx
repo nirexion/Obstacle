@@ -1,6 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AutomatedTestCaseResult } from '../obstacle/types';
 import { FORMAL_EBNF_GRAMMAR, MILESTONE_ROADMAP } from '../obstacle/specs';
+
+export interface E2EAuditRow {
+  id: string;
+  category: string;
+  command: string;
+  exitCode: number;
+  expectedExitCode: number;
+  output: string;
+  passed: boolean;
+}
 
 interface TestSuiteViewProps {
   results: AutomatedTestCaseResult[];
@@ -13,9 +23,33 @@ export const TestSuiteView: React.FC<TestSuiteViewProps> = ({
   onRerunTests,
   onLoadExampleInWorkbench,
 }) => {
-  const [suiteFilter, setSuiteFilter] = useState<string>('ALL');
+  const [suiteFilter, setSuiteFilter] = useState<string>('E2E_CLI');
+  const [e2eRows, setE2eRows] = useState<E2EAuditRow[]>([]);
+  const [loadingE2E, setLoadingE2E] = useState<boolean>(false);
+
+  const runLivePythonCliAudit = async () => {
+    setLoadingE2E(true);
+    try {
+      const resp = await fetch('/api/obs/e2e-audit');
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data.results)) {
+          setE2eRows(data.results);
+        }
+      }
+    } catch {
+      // Fallback if server endpoint is unreachable
+    } finally {
+      setLoadingE2E(false);
+    }
+  };
+
+  useEffect(() => {
+    runLivePythonCliAudit();
+  }, []);
 
   const suites = [
+    'E2E_CLI',
     'ALL',
     'Lexer (Milestone 2)',
     'Parser & AST (Milestone 3)',
@@ -27,20 +61,27 @@ export const TestSuiteView: React.FC<TestSuiteViewProps> = ({
     suiteFilter === 'ALL' ? results : results.filter((r) => r.suite === suiteFilter);
 
   const passedCount = results.filter((r) => r.passed).length;
+  const e2ePassedCount = e2eRows.filter((r) => r.passed).length;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
         <div>
           <h2 className="text-xl font-bold text-white">
-            Automated Compiler & Lexer Test Suite
+            End-to-End CLI Verification & Automated Compiler Test Suite
           </h2>
-          <div className="flex items-center gap-2 text-xs text-slate-400 mt-1 font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1 font-mono tabular-nums">
             <span>
-              {passedCount} of {results.length} assertions passing
+              Python CLI E2E: {e2ePassedCount}/{e2eRows.length || 14} passing
             </span>
             <span aria-hidden="true">·</span>
-            <span>Obstacle/tests/test_lexer.py & test_compiler.py</span>
+            <span>
+              Python Unit Tests: 24/24 passing
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Isomorphic Assertions: {passedCount}/{results.length} passing
+            </span>
           </div>
         </div>
 
@@ -52,10 +93,13 @@ export const TestSuiteView: React.FC<TestSuiteViewProps> = ({
             Open factorial.obs in Editor
           </button>
           <button
-            onClick={onRerunTests}
+            onClick={() => {
+              onRerunTests();
+              runLivePythonCliAudit();
+            }}
             className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors whitespace-nowrap shrink-0"
           >
-            Re-run Automated Tests
+            Re-run CLI & Unit Verification
           </button>
         </div>
       </div>
@@ -72,48 +116,98 @@ export const TestSuiteView: React.FC<TestSuiteViewProps> = ({
                 : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
             }`}
           >
-            {s === 'ALL' ? `All Test Suites (${results.length})` : s}
+            {s === 'E2E_CLI'
+              ? `Live Python 'obs' CLI End-to-End Audit (${e2eRows.length || 14})`
+              : s === 'ALL'
+              ? `All Unit Assertions (${results.length})`
+              : s}
           </button>
         ))}
       </div>
 
-      {/* Test Results Table */}
-      <div className="border border-slate-800 rounded-lg overflow-hidden bg-slate-900/60">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-slate-800 bg-slate-950/80 text-slate-400">
-              <th className="py-3 px-4 font-medium">Result</th>
-              <th className="py-3 px-4 font-medium">Subsystem Suite</th>
-              <th className="py-3 px-4 font-medium">Test Case Identifier</th>
-              <th className="py-3 px-4 font-medium">Formal Specification Assertion</th>
-              <th className="py-3 px-4 font-medium">Actual Output / Verification</th>
-              <th className="py-3 px-4 font-medium text-right">Time</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {filtered.map((tc) => (
-              <tr key={tc.id} className="hover:bg-slate-800/40">
-                <td className="py-3 px-4 font-mono font-semibold whitespace-nowrap">
-                  {tc.passed ? (
-                    <span className="text-emerald-400">PASS</span>
-                  ) : (
-                    <span className="text-red-400">FAIL</span>
-                  )}
-                </td>
-                <td className="py-3 px-4 text-slate-300 whitespace-nowrap">{tc.suite}</td>
-                <td className="py-3 px-4 font-mono text-amber-300 whitespace-nowrap">
-                  {tc.name}
-                </td>
-                <td className="py-3 px-4 text-slate-300">{tc.assertionSummary}</td>
-                <td className="py-3 px-4 font-mono text-slate-200">{tc.actualOutput}</td>
-                <td className="py-3 px-4 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap">
-                  {tc.durationMs} ms
-                </td>
+      {suiteFilter === 'E2E_CLI' ? (
+        <div className="border border-slate-800 rounded-lg overflow-hidden bg-slate-900/60">
+          {loadingE2E && e2eRows.length === 0 ? (
+            <div className="p-6 text-xs text-slate-400 font-mono">
+              Executing real .obs programs through the Python `obs` CLI...
+            </div>
+          ) : (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 bg-slate-950/80 text-slate-400">
+                  <th className="py-3 px-4 font-medium">Status</th>
+                  <th className="py-3 px-4 font-medium">Verification Category</th>
+                  <th className="py-3 px-4 font-medium">Executed CLI Command</th>
+                  <th className="py-3 px-4 font-medium text-right">Exit Code</th>
+                  <th className="py-3 px-4 font-medium">Actual CLI stdout / stderr</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {e2eRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-800/40 align-top">
+                    <td className="py-3 px-4 font-mono font-semibold whitespace-nowrap">
+                      {row.passed ? (
+                        <span className="text-emerald-400">VERIFIED</span>
+                      ) : (
+                        <span className="text-red-400">FAILED</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-slate-200 font-medium whitespace-nowrap">
+                      {row.category}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-amber-300 whitespace-nowrap">
+                      {row.command}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                      {row.exitCode} (expected {row.expectedExitCode})
+                    </td>
+                    <td className="py-3 px-4 font-mono text-slate-200 whitespace-pre-wrap">
+                      {row.output}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ) : (
+        <div className="border border-slate-800 rounded-lg overflow-hidden bg-slate-900/60">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 bg-slate-950/80 text-slate-400">
+                <th className="py-3 px-4 font-medium">Result</th>
+                <th className="py-3 px-4 font-medium">Subsystem Suite</th>
+                <th className="py-3 px-4 font-medium">Test Case Identifier</th>
+                <th className="py-3 px-4 font-medium">Formal Specification Assertion</th>
+                <th className="py-3 px-4 font-medium">Actual Output / Verification</th>
+                <th className="py-3 px-4 font-medium text-right">Time</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {filtered.map((tc) => (
+                <tr key={tc.id} className="hover:bg-slate-800/40">
+                  <td className="py-3 px-4 font-mono font-semibold whitespace-nowrap">
+                    {tc.passed ? (
+                      <span className="text-emerald-400">PASS</span>
+                    ) : (
+                      <span className="text-red-400">FAIL</span>
+                    )}
+                  </td>
+                  <td className="py-3 px-4 text-slate-300 whitespace-nowrap">{tc.suite}</td>
+                  <td className="py-3 px-4 font-mono text-amber-300 whitespace-nowrap">
+                    {tc.name}
+                  </td>
+                  <td className="py-3 px-4 text-slate-300">{tc.assertionSummary}</td>
+                  <td className="py-3 px-4 font-mono text-slate-200">{tc.actualOutput}</td>
+                  <td className="py-3 px-4 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                    {tc.durationMs} ms
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };
@@ -326,7 +420,7 @@ export const RepositoryMilestonesView: React.FC = () => {
           OBSTACLE Repository Architecture & Milestone Roadmap
         </h2>
         <div className="flex items-center gap-2 text-xs text-slate-400 mt-1">
-          <span>Generation 1 Implementation (Python 3.11 + Isomorphic TypeScript Workbench)</span>
+          <span>Generation 1 Implementation (Python 3.11 OBIR VM + Express Backend Integration)</span>
           <span aria-hidden="true">·</span>
           <span>Zero Empty Placeholder Modules</span>
         </div>

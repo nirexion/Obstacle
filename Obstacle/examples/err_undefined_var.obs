@@ -1,0 +1,4 @@
+module UndefinedVarCheck
+
+let known_value: Int = 42
+print(known_value + undeclared_variable)

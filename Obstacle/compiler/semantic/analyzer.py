@@ -56,7 +56,7 @@ def is_type_compatible(expected: str, actual: str) -> bool:
 @dataclass
 class Symbol:
     name: str
-    kind: str  # "variable", "function", "type", "builtin"
+    kind: str  # "variable", "parameter", "function", "type", "builtin"
     type_name: str
     mutable: bool
     scope_name: str
@@ -107,6 +107,7 @@ class SemanticAnalyzer:
         self.current_scope = self.global_scope
         self.recorded_symbols: List[Symbol] = []
         self.current_function_return: Optional[str] = None
+        self.current_function_has_return: bool = False
         self._register_builtins()
 
     def _source_line(self, line_num: int) -> Optional[str]:
@@ -220,7 +221,9 @@ class SemanticAnalyzer:
         self.recorded_symbols.append(fn_sym)
 
         prev_return = self.current_function_return
+        prev_has_return = self.current_function_has_return
         self.current_function_return = ret_type
+        self.current_function_has_return = False
         self._push_scope(f"fn:{node.name}")
 
         for p in node.params:
@@ -239,12 +242,25 @@ class SemanticAnalyzer:
         for stmt in node.body:
             self._check_stmt(stmt)
 
+        if ret_type != "Void" and not self.current_function_has_return:
+            self._pop_scope()
+            self.current_function_return = prev_return
+            self.current_function_has_return = prev_has_return
+            raise self._error(
+                f"Function '{node.name}' declares return type '{ret_type}' but has no 'return' statement",
+                node,
+            )
+
         self._pop_scope()
         self.current_function_return = prev_return
+        self.current_function_has_return = prev_has_return
 
     def _check_var_decl(self, node: VarDecl) -> None:
         if self.current_scope.resolve_local(node.name):
-            raise self._error(f"Variable '{node.name}' is already declared in scope '{self.current_scope.scope_name}'", node)
+            raise self._error(
+                f"Variable '{node.name}' is already declared in scope '{self.current_scope.scope_name}'",
+                node,
+            )
 
         inferred_type = self._infer_expr(node.initializer)
         if node.type_annotation is not None:
@@ -287,6 +303,18 @@ class SemanticAnalyzer:
                     node,
                 )
         else:
+            root = node.target
+            while isinstance(root, (MemberExpr, IndexExpr)):
+                root = root.object_expr
+            if isinstance(root, IdentifierExpr):
+                root_sym = self.current_scope.resolve(root.name)
+                if root_sym is None:
+                    raise self._error(f"Undefined variable '{root.name}'", root)
+                if not root_sym.mutable:
+                    raise self._error(
+                        f"Cannot mutate field or index of immutable binding '{root.name}' declared with 'let'",
+                        node,
+                    )
             target_type = self._infer_expr(node.target)
             if not is_type_compatible(target_type, rhs_type):
                 raise self._error(
@@ -353,6 +381,7 @@ class SemanticAnalyzer:
         if self.current_function_return is None:
             raise self._error("'return' statement cannot appear outside a function", node)
 
+        self.current_function_has_return = True
         actual_type = "Void" if node.value is None else self._infer_expr(node.value)
         if not is_type_compatible(self.current_function_return, actual_type):
             raise self._error(

@@ -18,16 +18,115 @@ main()
 `,
   },
   {
-    id: 'acceptance-sum',
-    filename: 'acceptance_sum.obs',
-    title: 'Initial Acceptance — Integer Arithmetic',
-    category: 'Acceptance',
-    description: 'Milestone 11 initial acceptance test verifying static Int bindings and arithmetic evaluation.',
-    expectedOutput: '30',
-    source: `let x: Int = 10
-let y: Int = 20
+    id: 'variables-reassignment',
+    filename: 'variables_reassignment.obs',
+    title: 'Variables & Compound Reassignment',
+    category: 'General Computing',
+    description: 'Verifies immutable let bindings vs mutable mut bindings and compound assignment operators (=, +=, -=, *=).',
+    expectedOutput: 'OBSTACLE v1\nFinal score: 320',
+    source: `module VariablesDemo
 
-print(x + y)
+let language: String = "OBSTACLE"
+let version: Int = 1
+mut score: Int = 100
+
+score = score + 50
+score += 25
+score -= 15
+score *= 2
+
+print(language + " v" + str(version))
+print("Final score: " + str(score))
+`,
+  },
+  {
+    id: 'arithmetic-precedence',
+    filename: 'arithmetic_precedence.obs',
+    title: 'Arithmetic & Operator Precedence',
+    category: 'General Computing',
+    description: 'Verifies precedence hierarchy: parentheses () > exponentiation ** > unary -/+ > multiplicative *,/,% > additive +,-.',
+    expectedOutput: '2 + 3 * 4 = 14\n(2 + 3) * 4 = 20\n2 * 3 ** 2 = 18\n17 % 5 + -3 = -1',
+    source: `module ArithmeticPrecedence
+
+# Multiplication binds tighter than addition: 2 + 3 * 4 == 14
+let prec1: Int = 2 + 3 * 4
+
+# Parentheses override precedence: (2 + 3) * 4 == 20
+let prec2: Int = (2 + 3) * 4
+
+# Exponentiation binds tighter than multiplication: 2 * 3 ** 2 == 18
+let prec3: Int = 2 * 3 ** 2
+
+# Modulo and unary minus: 17 % 5 + -3 == -1
+let prec4: Int = 17 % 5 + -3
+
+print("2 + 3 * 4 = " + str(prec1))
+print("(2 + 3) * 4 = " + str(prec2))
+print("2 * 3 ** 2 = " + str(prec3))
+print("17 % 5 + -3 = " + str(prec4))
+`,
+  },
+  {
+    id: 'conditionals',
+    filename: 'conditionals.obs',
+    title: 'Conditional Branching (if / elif / else)',
+    category: 'General Computing',
+    description: 'Verifies multi-branch if/elif/else control flow and short-circuit boolean logic (and, or, not) lowered to OBIR branches.',
+    expectedOutput: 'Rank S (Bonus)\nRank A\nRank B\nRank C',
+    source: `module ConditionalsDemo
+
+fn classify_score(score: Int, bonus_active: Bool) -> String:
+    if score >= 100 and bonus_active:
+        return "Rank S (Bonus)"
+    elif score >= 100 and not bonus_active:
+        return "Rank A"
+    elif score >= 50 or bonus_active:
+        return "Rank B"
+    else:
+        return "Rank C"
+
+print(classify_score(120, true))
+print(classify_score(120, false))
+print(classify_score(40, true))
+print(classify_score(20, false))
+`,
+  },
+  {
+    id: 'nested-blocks',
+    filename: 'nested_blocks.obs',
+    title: 'Nested Indentation Blocks (4 Levels)',
+    category: 'General Computing',
+    description: 'Verifies 4 levels of nested INDENT/DEDENT lexical block boundaries across for, if/else, and while constructs.',
+    expectedOutput: 'Nested block total: 51',
+    source: `module NestedIndentation
+
+mut total: Int = 0
+
+for row in range(1, 4):
+    if row % 2 == 1:
+        for col in range(1, 3):
+            if col == 2:
+                total += row * 10 + col
+            else:
+                total += row
+    else:
+        mut k: Int = 2
+        while k > 0:
+            total += k
+            k -= 1
+
+print("Nested block total: " + str(total))
+`,
+  },
+  {
+    id: 'loops',
+    filename: 'loops.obs',
+    title: 'Range Iteration Loop (0..4)',
+    category: 'Acceptance',
+    description: 'Milestone 11 loop acceptance program iterating over range(5) via OBIR ITER_LEN and INDEX_GET.',
+    expectedOutput: '0\n1\n2\n3\n4',
+    source: `for i in range(5):
+    print(i)
 `,
   },
   {
@@ -35,7 +134,7 @@ print(x + y)
     filename: 'factorial.obs',
     title: 'Recursive Factorial (factorial(5) = 120)',
     category: 'Acceptance',
-    description: 'Milestone 11 recursive function acceptance program with conditional branching and activation stack frames.',
+    description: 'Milestone 11 recursive function acceptance program executing recursive CALL frames in the OBIR Virtual Machine.',
     expectedOutput: '120',
     source: `fn factorial(n: Int) -> Int:
     if n <= 1:
@@ -44,17 +143,6 @@ print(x + y)
     return n * factorial(n - 1)
 
 print(factorial(5))
-`,
-  },
-  {
-    id: 'loops',
-    filename: 'loops.obs',
-    title: 'Range Iteration Loop (0..4)',
-    category: 'Acceptance',
-    description: 'Milestone 11 loop acceptance program iterating over range(5).',
-    expectedOutput: '0\n1\n2\n3\n4',
-    source: `for i in range(5):
-    print(i)
 `,
   },
   {
@@ -88,7 +176,7 @@ else:
     title: 'OBSTACLE Intelligence — Native Tensor Operations',
     category: 'AI & Tensors',
     description: 'First-class Tensor creation, elementwise linear combination (weights * inputs + bias), and dot-product contraction (@).',
-    expectedOutput: 'Activated layer: Tensor([2.5, 6.5, 12.5])\nDot contraction: 14',
+    expectedOutput: 'Activated layer: Tensor([2.5, 6.5, 12.5])\nDot contraction: 20.0',
     source: `module ObstacleIntelligence
 
 let inputs: Tensor = tensor([1.0, 2.0, 3.0])
@@ -103,31 +191,58 @@ print("Dot contraction: " + str(contraction))
 `,
   },
   {
-    id: 'diag-immutability',
-    filename: 'err_immutability.obs',
-    title: 'Diagnostic Check — Immutable Reassignment Error',
+    id: 'diag-type-mismatch',
+    filename: 'err_type_mismatch.obs',
+    title: 'Diagnostic Check — Static Type Error',
     category: 'Diagnostics',
-    description: 'Demonstrates compile-time SemanticError when attempting to mutate a variable declared with `let` instead of `mut`.',
-    expectedOutput: '[SemanticError] Cannot assign to immutable binding',
-    source: `let locked_score: Int = 100
-# Attempting to reassign an immutable 'let' binding triggers a static SemanticError:
-locked_score = locked_score + 50
-print(locked_score)
+    description: 'Demonstrates static type validation catching incompatible assignment between String and Int.',
+    expectedOutput: '[SemanticError] err_type_mismatch.obs:3:1: Type mismatch',
+    source: `module TypeErrorCheck
+
+let age: Int = "nineteen"
+print(age)
 `,
   },
   {
-    id: 'diag-type-mismatch',
-    filename: 'err_type_mismatch.obs',
-    title: 'Diagnostic Check — Static Type Mismatch',
+    id: 'diag-undefined-var',
+    filename: 'err_undefined_var.obs',
+    title: 'Diagnostic Check — Undefined Variable',
     category: 'Diagnostics',
-    description: 'Demonstrates static type validation catching incompatible assignment between String and Int.',
-    expectedOutput: '[SemanticError] Type mismatch in declaration',
-    source: `fn calculate(a: Int, b: Int) -> Int:
-    return a + b
+    description: 'Demonstrates static scope resolution catching an undeclared identifier with exact line and column.',
+    expectedOutput: '[SemanticError] err_undefined_var.obs:4:21: Undefined identifier',
+    source: `module UndefinedVarCheck
 
-# Passing a String literal to an Int binding is caught before execution:
-let invalid_age: Int = "nineteen"
-print(calculate(invalid_age, 10))
+let known_value: Int = 42
+print(known_value + undeclared_variable)
+`,
+  },
+  {
+    id: 'diag-invalid-syntax',
+    filename: 'err_invalid_syntax.obs',
+    title: 'Diagnostic Check — Invalid Syntax',
+    category: 'Diagnostics',
+    description: 'Demonstrates recursive-descent parser reporting a missing closing parenthesis before return arrow.',
+    expectedOutput: "[ParseError] err_invalid_syntax.obs:3:29: Expected ')'",
+    source: `module InvalidSyntaxCheck
+
+fn calculate(a: Int, b: Int -> Int:
+    return a + b
+`,
+  },
+  {
+    id: 'diag-runtime-div-zero',
+    filename: 'err_runtime_div_zero.obs',
+    title: 'Diagnostic Check — Runtime Division by Zero (OBIR VM)',
+    category: 'Diagnostics',
+    description: 'Demonstrates OBIR Virtual Machine catching a dynamic division-by-zero error with source line tracking.',
+    expectedOutput: '[RuntimeError] err_runtime_div_zero.obs:7:7: Division by zero',
+    source: `module RuntimeDivZeroCheck
+
+let numerator: Int = 100
+mut denominator: Int = 5
+denominator = denominator - 5
+
+print(numerator / denominator)
 `,
   },
 ];
@@ -248,17 +363,17 @@ export const MILESTONE_ROADMAP: MilestoneItem[] = [
   },
   {
     number: 4,
-    title: 'Interpreter & Acceptance Programs',
+    title: 'OBIR Virtual Machine Interpreter & Acceptance Programs',
     status: 'Completed',
     modulePath: 'Obstacle/runtime/interpreter.py, Obstacle/tests/test_compiler.py',
-    summary: 'Lexically scoped runtime environment executing hello.obs, sum acceptance (30), recursive factorial(5) (120), and range loops.',
+    summary: 'Executes generated OBIR instructions directly via register frames, label jump tables, and lexical scopes.',
   },
   {
     number: 5,
     title: 'Static Type System & Semantic Analyzer',
     status: 'Completed',
     modulePath: 'Obstacle/compiler/semantic/analyzer.py',
-    summary: 'Hierarchical symbol table validating let vs mut bindings, function arity/parameter types, return types, and custom structs.',
+    summary: 'Hierarchical symbol table validating let vs mut bindings, function return paths, arity/parameter types, and custom structs.',
   },
   {
     number: 6,
@@ -272,7 +387,7 @@ export const MILESTONE_ROADMAP: MilestoneItem[] = [
     title: 'OBIR (Intermediate Representation)',
     status: 'Completed',
     modulePath: 'Obstacle/compiler/ir/obir.py',
-    summary: 'Typed 3-address SSA-style intermediate representation lowering declarations, control-flow blocks, and tensor operations.',
+    summary: 'Typed 3-address basic-block IR lowering declarations, control-flow jumps, short-circuit logic, and tensor operations.',
   },
   {
     number: 8,
@@ -318,9 +433,9 @@ export const MILESTONE_ROADMAP: MilestoneItem[] = [
   },
   {
     number: 14,
-    title: 'CLI (`obs`) & Developer Workbench',
-    status: 'In Progress',
-    modulePath: 'Obstacle/cli/obs.py, src/App.tsx',
-    summary: '`obs run`, `obs inspect`, `obs test`, and interactive compiler pipeline inspector operational.',
+    title: 'CLI (`obs`) & Connected Developer Workbench',
+    status: 'Completed',
+    modulePath: 'Obstacle/cli/obs.py, server.ts, src/App.tsx',
+    summary: '`obs run`, `obs check`, `obs build`, `obs inspect`, `obs test`, and full-stack Python-connected compiler workbench.',
   },
 ];

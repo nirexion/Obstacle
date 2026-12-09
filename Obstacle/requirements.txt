@@ -1,0 +1,7 @@
+# OBSTACLE Generation 1 (v0.1.0) Python Requirements
+# Core compiler, static type checker, and OBIR Virtual Machine have zero mandatory
+# third-party runtime dependencies (Python >= 3.10 standard library only).
+#
+# Optional development and numerical testing dependencies (pinned versions):
+pytest==8.3.4
+numpy==2.1.3

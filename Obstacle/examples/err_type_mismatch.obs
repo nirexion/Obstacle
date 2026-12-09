@@ -1,0 +1,4 @@
+module TypeErrorCheck
+
+let age: Int = "nineteen"
+print(age)

@@ -1,0 +1,7 @@
+module RuntimeDivZeroCheck
+
+let numerator: Int = 100
+mut denominator: Int = 5
+denominator = denominator - 5
+
+print(numerator / denominator)

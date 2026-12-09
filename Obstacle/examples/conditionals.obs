@@ -1,0 +1,16 @@
+module ConditionalsDemo
+
+fn classify_score(score: Int, bonus_active: Bool) -> String:
+    if score >= 100 and bonus_active:
+        return "Rank S (Bonus)"
+    elif score >= 100 and not bonus_active:
+        return "Rank A"
+    elif score >= 50 or bonus_active:
+        return "Rank B"
+    else:
+        return "Rank C"
+
+print(classify_score(120, true))
+print(classify_score(120, false))
+print(classify_score(40, true))
+print(classify_score(20, false))

@@ -1,7 +1,9 @@
-"""Automated acceptance and pipeline tests for OBSTACLE Parser, Type System, OBIR, and Runtime."""
+"""Automated acceptance, OBIR VM, and CLI tests for OBSTACLE Parser, Type System, OBIR, and Runtime."""
 
+import os
+import tempfile
 import unittest
-from cli.obs import compile_and_run_source
+from cli.obs import compile_and_run_source, main as obs_cli_main
 
 
 class TestObstacleCompilerPipeline(unittest.TestCase):
@@ -14,6 +16,7 @@ class TestObstacleCompilerPipeline(unittest.TestCase):
         )
         res = compile_and_run_source(source, filename="acceptance_sum.obs")
         self.assertTrue(res["success"], msg=res["diagnostics"])
+        self.assertTrue(res["execution"]["executed_ir"])
         self.assertEqual(res["execution"]["output_text"], "30")
 
     def test_acceptance_factorial_program(self) -> None:
@@ -28,6 +31,7 @@ class TestObstacleCompilerPipeline(unittest.TestCase):
         )
         res = compile_and_run_source(source, filename="factorial.obs")
         self.assertTrue(res["success"], msg=res["diagnostics"])
+        self.assertTrue(res["execution"]["executed_ir"])
         self.assertEqual(res["execution"]["output_text"], "120")
 
     def test_acceptance_loop_program(self) -> None:
@@ -61,6 +65,17 @@ class TestObstacleCompilerPipeline(unittest.TestCase):
         self.assertEqual(res["execution"]["output_text"], "Welcome Nirexion score=150")
         self.assertIn("DEF_TYPE", res["obir"]["text"])
 
+    def test_operator_precedence_and_nested_blocks(self) -> None:
+        source = (
+            "let a: Int = 2 + 3 * 4\n"
+            "let b: Int = (2 + 3) * 4\n"
+            "let c: Int = 2 * 3 ** 2\n"
+            "print(str(a) + \",\" + str(b) + \",\" + str(c))\n"
+        )
+        res = compile_and_run_source(source, filename="prec.obs")
+        self.assertTrue(res["success"], msg=res["diagnostics"])
+        self.assertEqual(res["execution"]["output_text"], "14,20,18")
+
     def test_tensor_operations(self) -> None:
         source = (
             "let a: Tensor = tensor([1.0, 2.0, 3.0])\n"
@@ -84,6 +99,16 @@ class TestObstacleCompilerPipeline(unittest.TestCase):
         self.assertEqual(res["diagnostics"][0]["stage"], "Semantic")
         self.assertIn("immutable binding 'score'", res["diagnostics"][0]["message"])
 
+    def test_reject_missing_return_in_typed_function(self) -> None:
+        source = (
+            "fn bad_fn(x: Int) -> Int:\n"
+            "    let y: Int = x + 1\n"
+        )
+        res = compile_and_run_source(source, filename="noreturn.obs")
+        self.assertFalse(res["success"])
+        self.assertEqual(res["diagnostics"][0]["stage"], "Semantic")
+        self.assertIn("has no 'return' statement", res["diagnostics"][0]["message"])
+
     def test_reject_incompatible_types(self) -> None:
         source = 'let age: Int = "nineteen"\n'
         res = compile_and_run_source(source, filename="types.obs")
@@ -104,7 +129,7 @@ class TestObstacleCompilerPipeline(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertEqual(res["diagnostics"][0]["stage"], "Parse")
 
-    def test_runtime_division_by_zero(self) -> None:
+    def test_runtime_division_by_zero_in_obir_vm(self) -> None:
         source = (
             "let a: Int = 10\n"
             "let b: Int = 0\n"
@@ -113,7 +138,25 @@ class TestObstacleCompilerPipeline(unittest.TestCase):
         res = compile_and_run_source(source, filename="divzero.obs")
         self.assertFalse(res["success"])
         self.assertEqual(res["diagnostics"][0]["stage"], "Runtime")
+        self.assertEqual(res["diagnostics"][0]["line"], 3)
         self.assertIn("Division by zero", res["diagnostics"][0]["message"])
+
+    def test_cli_check_and_build_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_path = os.path.join(tmpdir, "sample.obs")
+            obir_path = os.path.join(tmpdir, "sample.obir")
+            with open(src_path, "w", encoding="utf-8") as f:
+                f.write('let msg: String = "OBIR Built"\nprint(msg)\n')
+
+            check_code = obs_cli_main(["check", src_path])
+            self.assertEqual(check_code, 0)
+
+            build_code = obs_cli_main(["build", src_path, "-o", obir_path])
+            self.assertEqual(build_code, 0)
+            self.assertTrue(os.path.isfile(obir_path))
+
+            run_obir_code = obs_cli_main(["run", obir_path])
+            self.assertEqual(run_obir_code, 0)
 
 
 if __name__ == "__main__":

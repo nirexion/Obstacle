@@ -1,0 +1,278 @@
+; === OBIR Module: HelloWorld ===
+module.HelloWorld:
+fn.main() -> Void:
+  %t1:String = CONST_STR OBSTACLE
+  %name:String = LET_BIND %t1
+  %t2:String = CONST_STR Welcome to
+  %t3:Any = LOAD %name
+  %t4:Any = ADD %t2, %t3
+  %t5:Any = CALL print, %t4
+  RET_VOID
+  END_FN main
+entry.HelloWorld:
+  %t6:Any = CALL main
+  HALT
+
+; === OBIR_JSON_PAYLOAD ===
+{
+  "name": "HelloWorld",
+  "types": {},
+  "functions": {
+    "main": {
+      "name": "main",
+      "params": [],
+      "param_types": [],
+      "return_type": "Void",
+      "instructions": [
+        {
+          "opcode": "CONST_STR",
+          "dest": "%t1",
+          "operands": [
+            "OBSTACLE"
+          ],
+          "type_tag": "String",
+          "line": 4,
+          "column": 24,
+          "formatted": "  %t1:String = CONST_STR OBSTACLE"
+        },
+        {
+          "opcode": "LET_BIND",
+          "dest": "%name",
+          "operands": [
+            "%t1"
+          ],
+          "type_tag": "String",
+          "line": 4,
+          "column": 5,
+          "formatted": "  %name:String = LET_BIND %t1"
+        },
+        {
+          "opcode": "CONST_STR",
+          "dest": "%t2",
+          "operands": [
+            "Welcome to "
+          ],
+          "type_tag": "String",
+          "line": 5,
+          "column": 11,
+          "formatted": "  %t2:String = CONST_STR Welcome to"
+        },
+        {
+          "opcode": "LOAD",
+          "dest": "%t3",
+          "operands": [
+            "%name"
+          ],
+          "type_tag": "Any",
+          "line": 5,
+          "column": 27,
+          "formatted": "  %t3:Any = LOAD %name"
+        },
+        {
+          "opcode": "ADD",
+          "dest": "%t4",
+          "operands": [
+            "%t2",
+            "%t3"
+          ],
+          "type_tag": "Any",
+          "line": 5,
+          "column": 11,
+          "formatted": "  %t4:Any = ADD %t2, %t3"
+        },
+        {
+          "opcode": "CALL",
+          "dest": "%t5",
+          "operands": [
+            "print",
+            "%t4"
+          ],
+          "type_tag": "Any",
+          "line": 5,
+          "column": 5,
+          "formatted": "  %t5:Any = CALL print, %t4"
+        },
+        {
+          "opcode": "RET_VOID",
+          "dest": null,
+          "operands": [],
+          "type_tag": "Void",
+          "line": 3,
+          "column": 1,
+          "formatted": "  RET_VOID"
+        }
+      ],
+      "line": 3,
+      "column": 1
+    }
+  },
+  "entry_instructions": [
+    {
+      "opcode": "LABEL",
+      "dest": "entry.HelloWorld",
+      "operands": [],
+      "type_tag": "Module",
+      "line": 1,
+      "column": 1,
+      "formatted": "entry.HelloWorld:"
+    },
+    {
+      "opcode": "CALL",
+      "dest": "%t6",
+      "operands": [
+        "main"
+      ],
+      "type_tag": "Any",
+      "line": 7,
+      "column": 1,
+      "formatted": "  %t6:Any = CALL main"
+    },
+    {
+      "opcode": "HALT",
+      "dest": null,
+      "operands": [],
+      "type_tag": "Void",
+      "line": 1,
+      "column": 1,
+      "formatted": "  HALT"
+    }
+  ],
+  "instructions": [
+    {
+      "opcode": "LABEL",
+      "dest": "module.HelloWorld",
+      "operands": [],
+      "type_tag": "Module",
+      "line": 1,
+      "column": 1,
+      "formatted": "module.HelloWorld:"
+    },
+    {
+      "opcode": "LABEL",
+      "dest": "fn.main() -> Void",
+      "operands": [],
+      "type_tag": "Void",
+      "line": 3,
+      "column": 1,
+      "formatted": "fn.main() -> Void:"
+    },
+    {
+      "opcode": "CONST_STR",
+      "dest": "%t1",
+      "operands": [
+        "OBSTACLE"
+      ],
+      "type_tag": "String",
+      "line": 4,
+      "column": 24,
+      "formatted": "  %t1:String = CONST_STR OBSTACLE"
+    },
+    {
+      "opcode": "LET_BIND",
+      "dest": "%name",
+      "operands": [
+        "%t1"
+      ],
+      "type_tag": "String",
+      "line": 4,
+      "column": 5,
+      "formatted": "  %name:String = LET_BIND %t1"
+    },
+    {
+      "opcode": "CONST_STR",
+      "dest": "%t2",
+      "operands": [
+        "Welcome to "
+      ],
+      "type_tag": "String",
+      "line": 5,
+      "column": 11,
+      "formatted": "  %t2:String = CONST_STR Welcome to"
+    },
+    {
+      "opcode": "LOAD",
+      "dest": "%t3",
+      "operands": [
+        "%name"
+      ],
+      "type_tag": "Any",
+      "line": 5,
+      "column": 27,
+      "formatted": "  %t3:Any = LOAD %name"
+    },
+    {
+      "opcode": "ADD",
+      "dest": "%t4",
+      "operands": [
+        "%t2",
+        "%t3"
+      ],
+      "type_tag": "Any",
+      "line": 5,
+      "column": 11,
+      "formatted": "  %t4:Any = ADD %t2, %t3"
+    },
+    {
+      "opcode": "CALL",
+      "dest": "%t5",
+      "operands": [
+        "print",
+        "%t4"
+      ],
+      "type_tag": "Any",
+      "line": 5,
+      "column": 5,
+      "formatted": "  %t5:Any = CALL print, %t4"
+    },
+    {
+      "opcode": "RET_VOID",
+      "dest": null,
+      "operands": [],
+      "type_tag": "Void",
+      "line": 3,
+      "column": 1,
+      "formatted": "  RET_VOID"
+    },
+    {
+      "opcode": "END_FN",
+      "dest": null,
+      "operands": [
+        "main"
+      ],
+      "type_tag": "Void",
+      "line": 3,
+      "column": 1,
+      "formatted": "  END_FN main"
+    },
+    {
+      "opcode": "LABEL",
+      "dest": "entry.HelloWorld",
+      "operands": [],
+      "type_tag": "Module",
+      "line": 1,
+      "column": 1,
+      "formatted": "entry.HelloWorld:"
+    },
+    {
+      "opcode": "CALL",
+      "dest": "%t6",
+      "operands": [
+        "main"
+      ],
+      "type_tag": "Any",
+      "line": 7,
+      "column": 1,
+      "formatted": "  %t6:Any = CALL main"
+    },
+    {
+      "opcode": "HALT",
+      "dest": null,
+      "operands": [],
+      "type_tag": "Void",
+      "line": 1,
+      "column": 1,
+      "formatted": "  HALT"
+    }
+  ],
+  "text": "; === OBIR Module: HelloWorld ===\nmodule.HelloWorld:\nfn.main() -> Void:\n  %t1:String = CONST_STR OBSTACLE\n  %name:String = LET_BIND %t1\n  %t2:String = CONST_STR Welcome to\n  %t3:Any = LOAD %name\n  %t4:Any = ADD %t2, %t3\n  %t5:Any = CALL print, %t4\n  RET_VOID\n  END_FN main\nentry.HelloWorld:\n  %t6:Any = CALL main\n  HALT"
+}
