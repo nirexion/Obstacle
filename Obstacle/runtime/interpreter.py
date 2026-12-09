@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from compiler.diagnostics.errors import ObstacleRuntimeError
 from compiler.ir.obir import OBIRGenerator, OBIRInstruction, OBIRModule
 from compiler.parser.ast_nodes import Program
+from runtime.engine import EngineRuntimeState, execute_engine_builtin
 
 
 @dataclass
@@ -13,8 +14,13 @@ class ObstacleStructInstance:
     fields: Dict[str, Any]
 
     def __repr__(self) -> str:
-        pairs = ", ".join(f"{k}: {format_obstacle_value(v)}" for k, v in self.fields.items())
+        pairs = ", ".join(
+            f"{k}: {format_obstacle_value(v)}"
+            for k, v in self.fields.items()
+            if not k.startswith("_")
+        )
         return f"{self.type_name}({pairs})"
+
 
 
 class ObstacleTensor:
@@ -141,13 +147,14 @@ class ExecutionResult:
     globals_snapshot: Dict[str, str] = field(default_factory=dict)
     step_count: int = 0
     executed_ir: bool = True
+    engine_state: Optional[Dict[str, Any]] = None
 
     @property
     def output_text(self) -> str:
         return "\n".join(self.stdout)
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "stdout": self.stdout,
             "output_text": self.output_text,
             "return_value": format_obstacle_value(self.return_value),
@@ -155,6 +162,9 @@ class ExecutionResult:
             "step_count": self.step_count,
             "executed_ir": self.executed_ir,
         }
+        if self.engine_state is not None:
+            data["engine_state"] = self.engine_state
+        return data
 
 
 class Interpreter:
@@ -172,6 +182,7 @@ class Interpreter:
         self.stdout: List[str] = []
         self.step_count = 0
         self.module: Optional[OBIRModule] = None
+        self.engine_state = EngineRuntimeState()
 
     def _source_line(self, line_num: int) -> Optional[str]:
         if 1 <= line_num <= len(self.source_lines):
@@ -195,13 +206,17 @@ class Interpreter:
         for k, v in self.global_scope.values.items():
             snapshot[k.lstrip("%")] = format_obstacle_value(v)
 
+        eng_dict = self.engine_state.to_dict() if self.engine_state.has_active_state() else None
+
         return ExecutionResult(
             stdout=self.stdout,
             return_value=ret_val,
             globals_snapshot=snapshot,
             step_count=self.step_count,
             executed_ir=True,
+            engine_state=eng_dict,
         )
+
 
     def _run_instruction_stream(
         self,
@@ -612,6 +627,17 @@ class Interpreter:
         if name == "max":
             target = arg_vals[0].data if isinstance(arg_vals[0], ObstacleTensor) else arg_vals[0]
             return max(target)
+
+        handled, engine_res = execute_engine_builtin(
+            name=name,
+            arg_vals=arg_vals,
+            arg_names=arg_names,
+            state=self.engine_state,
+            struct_factory=lambda t_name, f_dict: ObstacleStructInstance(type_name=t_name, fields=f_dict),
+        )
+        if handled:
+            return engine_res
+
 
         if self.module and name in self.module.types:
             t_def = self.module.types[name]

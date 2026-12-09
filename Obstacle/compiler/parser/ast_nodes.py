@@ -105,6 +105,43 @@ class TypeDecl(ASTNode):
 
 
 @dataclass
+class EnginePropDecl:
+    name: str
+    value: ASTNode
+    line: int
+    column: int
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "EnginePropDecl",
+            "name": self.name,
+            "value": self.value.to_dict(),
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class EngineDecl(ASTNode):
+    decl_kind: str  # "world", "agent", "npc"
+    name: str
+    properties: List[EnginePropDecl]
+    use_braces: bool = True
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "EngineDecl",
+            "decl_kind": self.decl_kind,
+            "name": self.name,
+            "properties": [p.to_dict() for p in self.properties],
+            "use_braces": self.use_braces,
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+
+@dataclass
 class VarDecl(ASTNode):
     name: str
     mutable: bool

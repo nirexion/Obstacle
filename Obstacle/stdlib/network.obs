@@ -1,0 +1,7 @@
+# OBSTACLE Standard Library — Generation 1 `network` Module
+# Sandbox-safe network endpoint descriptors
+
+module network
+
+fn format_endpoint(host: String, port: Int, route: String) -> String:
+    return "obs://" + host + ":" + str(port) + route

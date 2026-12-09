@@ -1,0 +1,7 @@
+# OBSTACLE Standard Library — Generation 1 `graphics` Module
+# Scene Graph & glTF 2.0 material node descriptors
+
+module graphics
+
+fn register_pbr_material(sc: Scene, material_name: String, roughness: Float64) -> Void:
+    scene_add_node(sc, "Material:" + material_name, "PBRMaterial", roughness, 0.0, 0.0)

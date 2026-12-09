@@ -1,0 +1,10 @@
+# OBSTACLE Standard Library — Generation 1 `io` Module
+# Structured logging and sandboxed telemetry output
+
+module io
+
+fn log_info(tag: String, message: String) -> Void:
+    print("[" + tag + "] " + message)
+
+fn log_metric(metric_name: String, value: Float64) -> Void:
+    print("[METRIC] " + metric_name + " = " + str(value))

@@ -24,5 +24,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist", "Obstacle/editors/vscode"]
+  "exclude": ["dist", "Obstacle/editors/vscode", "Obstacle/native"]
 }

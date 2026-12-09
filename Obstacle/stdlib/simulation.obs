@@ -1,0 +1,8 @@
+# OBSTACLE Standard Library — Generation 1 `simulation` Module
+# Provides deterministic fixed-timestep world stepping and FNV-1a state checksum verification.
+
+module simulation
+
+fn step_deterministic_60hz(w: World, frame_count: Int) -> Int:
+    sim_run_frames(w, frame_count, 0.016667)
+    return sim_checksum(w)

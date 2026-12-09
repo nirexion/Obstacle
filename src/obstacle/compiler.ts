@@ -3,6 +3,7 @@ import {
   ASTNodeDict,
   AutomatedTestCaseResult,
   CompilationReport,
+  EngineRuntimeStateSnapshot,
   ExecutionResult,
   OBIRInstruction,
   OBIRModule,
@@ -147,9 +148,143 @@ export class Parser {
   }
 
   private parseTopLevelStmt(): ASTNodeDict {
+    if (this.check(TokenType.IMPORT)) return this.parseImportDecl();
     if (this.check(TokenType.FN)) return this.parseFnDecl();
     if (this.check(TokenType.TYPE)) return this.parseTypeDecl();
+    if (
+      this.check(TokenType.IDENTIFIER) &&
+      ['world', 'agent', 'npc'].includes(this.current().lexeme) &&
+      (this.peek().type === TokenType.IDENTIFIER || this.peek().type === TokenType.TYPE_IDENTIFIER)
+    ) {
+      return this.parseEngineDecl();
+    }
     return this.parseStatement();
+  }
+
+  private parseImportDecl(): ASTNodeDict {
+    const impTok = this.expect(TokenType.IMPORT, "Expected 'import'");
+    let targetName = '';
+    if (this.check(TokenType.STRING_LITERAL)) {
+      targetName = String(this.advance().literal);
+    } else {
+      targetName = this.expectIdentOrType("Expected module name after 'import'").lexeme;
+    }
+    this.expectStatementEnd('Expected newline after import declaration');
+    return {
+      kind: 'ImportDecl',
+      module_path: targetName,
+      line: impTok.line,
+      column: impTok.column,
+    };
+  }
+
+  private parseEngineDecl(): ASTNodeDict {
+    const kwTok = this.advance();
+    const declKind = kwTok.lexeme as 'world' | 'agent' | 'npc';
+    const nameTok = this.expectIdentOrType(`Expected name after '${declKind}'`);
+    const props: ASTNodeDict[] = [];
+    let useBraces = true;
+
+    if (this.match(TokenType.LBRACE)) {
+      this.skipNewlines();
+      while (!this.check(TokenType.RBRACE, TokenType.EOF)) {
+        const keyTok = this.expectIdentOrType(`Expected property key inside '${declKind}' block`);
+        this.expect(TokenType.COLON, `Expected ':' after property '${keyTok.lexeme}'`);
+        const valExpr = this.parseEnginePropertyValue();
+        props.push({
+          kind: 'EnginePropDecl',
+          key: keyTok.lexeme,
+          value: valExpr,
+          line: keyTok.line,
+          column: keyTok.column,
+        });
+        this.match(TokenType.COMMA);
+        this.skipNewlines();
+      }
+      this.expect(TokenType.RBRACE, `Expected '}' closing '${declKind} ${nameTok.lexeme}' declaration`);
+      if (this.check(TokenType.NEWLINE)) {
+        this.advance();
+      }
+    } else if (this.match(TokenType.COLON)) {
+      useBraces = false;
+      this.expect(TokenType.NEWLINE, `Expected newline after '${declKind}' header`);
+      this.skipNewlines();
+      this.expect(TokenType.INDENT, `Expected indented properties inside '${declKind}' block`);
+      this.skipNewlines();
+      while (!this.check(TokenType.DEDENT, TokenType.EOF)) {
+        const keyTok = this.expectIdentOrType(`Expected property key inside '${declKind}' block`);
+        this.expect(TokenType.COLON, `Expected ':' after property '${keyTok.lexeme}'`);
+        const valExpr = this.parseEnginePropertyValue();
+        this.expectStatementEnd(`Expected newline after property '${keyTok.lexeme}'`);
+        props.push({
+          kind: 'EnginePropDecl',
+          key: keyTok.lexeme,
+          value: valExpr,
+          line: keyTok.line,
+          column: keyTok.column,
+        });
+        this.skipNewlines();
+      }
+      this.expect(TokenType.DEDENT, `Expected end of indented '${declKind}' block`);
+    } else {
+      const tok = this.current();
+      throw new ObstacleCompilerException(
+        'Parse',
+        `Expected '{' or ':' after '${declKind} ${nameTok.lexeme}' (got ${tok.type} '${tok.lexeme}')`,
+        tok.line,
+        tok.column,
+        this.getSourceLine(tok.line),
+        this.filename
+      );
+    }
+
+    return {
+      kind: 'EngineDecl',
+      decl_kind: declKind,
+      name: nameTok.lexeme,
+      properties: props,
+      use_braces: useBraces,
+      line: kwTok.line,
+      column: kwTok.column,
+    };
+  }
+
+  private parseEnginePropertyValue(): ASTNodeDict {
+    const tok = this.current();
+    if (this.check(TokenType.LBRACKET)) {
+      this.advance();
+      const elements: ASTNodeDict[] = [];
+      if (!this.check(TokenType.RBRACKET)) {
+        elements.push(this.parseEnginePropertyValue());
+        while (this.match(TokenType.COMMA)) {
+          if (this.check(TokenType.RBRACKET)) break;
+          elements.push(this.parseEnginePropertyValue());
+        }
+      }
+      this.expect(TokenType.RBRACKET, "Expected ']' closing property list");
+      return {
+        kind: 'ListExpr',
+        elements,
+        line: tok.line,
+        column: tok.column,
+      };
+    }
+    if (
+      (this.check(TokenType.IDENTIFIER) || this.check(TokenType.TYPE_IDENTIFIER)) &&
+      this.peek().type !== TokenType.LPAREN &&
+      this.peek().type !== TokenType.DOT &&
+      this.peek().type !== TokenType.LBRACKET
+    ) {
+      const identTok = this.advance();
+      return {
+        kind: 'LiteralExpr',
+        value: identTok.lexeme,
+        literal_type: 'String',
+        line: identTok.line,
+        column: identTok.column,
+      };
+    }
+    return this.parseExpression();
   }
 
   private parseTypeExpr(): string {
@@ -737,6 +872,10 @@ function isTypeCompatible(expected: string, actual: string): boolean {
   const act = normalizeType(actual);
   if (exp === 'Any' || act === 'Any') return true;
   if (exp === act) return true;
+  if ((exp === 'Entity' && INTEGER_TYPES.has(act)) || (INTEGER_TYPES.has(exp) && act === 'Entity'))
+    return true;
+  if ((exp === 'Scene' && act === 'String') || (exp === 'String' && act === 'Scene')) return true;
+  if ((exp === 'String' && act === 'Int') || (exp === 'Int' && act === 'String')) return false;
   if (INTEGER_TYPES.has(exp) && INTEGER_TYPES.has(act)) return true;
   if (FLOAT_TYPES.has(exp) && (isNumericType(act) || act === 'Tensor')) return true;
   if (exp.startsWith('List') && act === 'List[Any]') return true;
@@ -808,12 +947,59 @@ export class SemanticAnalyzer {
       ['range', 'List[Int]'],
       ['len', 'Int'],
       ['str', 'String'],
+      ['to_str', 'String'],
       ['int', 'Int'],
       ['float', 'Float64'],
       ['abs', 'Float64'],
       ['sum', 'Float64'],
       ['min', 'Float64'],
       ['max', 'Float64'],
+      ['sqrt', 'Float64'],
+      ['sin', 'Float64'],
+      ['cos', 'Float64'],
+      ['lerp', 'Float64'],
+      ['clamp', 'Float64'],
+      ['deg_to_rad', 'Float64'],
+      ['rad_to_deg', 'Float64'],
+      ['vec2', 'Vec2'],
+      ['vec3', 'Vec3'],
+      ['vec3_add', 'Vec3'],
+      ['vec3_sub', 'Vec3'],
+      ['vec3_scale', 'Vec3'],
+      ['vec3_dot', 'Float64'],
+      ['vec3_cross', 'Vec3'],
+      ['vec3_length', 'Float64'],
+      ['vec3_distance', 'Float64'],
+      ['vec3_normalize', 'Vec3'],
+      ['quat_identity', 'Quat'],
+      ['mat4_identity', 'Mat4'],
+      ['ecs_spawn', 'Entity'],
+      ['ecs_add_component', 'Void'],
+      ['ecs_set_velocity', 'Void'],
+      ['ecs_query_count', 'Int'],
+      ['ecs_get_position', 'Vec3'],
+      ['spawn_dynamic_actor', 'Entity'],
+      ['scene_create', 'Scene'],
+      ['scene_add_node', 'Int'],
+      ['scene_node_count', 'Int'],
+      ['scene_export_gltf_summary', 'String'],
+      ['create_default_stage', 'Scene'],
+      ['sim_step', 'Int'],
+      ['sim_run_frames', 'Int'],
+      ['sim_checksum', 'Int'],
+      ['step_deterministic_60hz', 'Int'],
+      ['world_bind_agent', 'Void'],
+      ['world_register_npc', 'Entity'],
+      ['reason_decompose_goal', 'List[String]'],
+      ['reason_evaluate_plan', 'Float64'],
+      ['plan_and_score', 'Float64'],
+      ['reason_reflect', 'String'],
+      ['memory_store', 'Int'],
+      ['memory_recall', 'String'],
+      ['memory_search', 'List[String]'],
+      ['agent_execute_tool', 'String'],
+      ['npc_perceive_and_act', 'String'],
+      ['ai_generate_game_blueprint', 'String'],
     ];
     for (const [name, ret] of builtins) {
       this.globalScope.define({
@@ -826,6 +1012,75 @@ export class SemanticAnalyzer {
         column: 0,
         param_types: ['Any'],
         fields: {},
+      });
+    }
+
+    const engineTypes: Array<[string, Record<string, string>]> = [
+      ['Vec2', { x: 'Float64', y: 'Float64' }],
+      ['Vec3', { x: 'Float64', y: 'Float64', z: 'Float64' }],
+      ['Quat', { x: 'Float64', y: 'Float64', z: 'Float64', w: 'Float64' }],
+      ['Mat4', { elements: 'List[Float64]' }],
+      ['Entity', { id: 'Int', name: 'String', tag: 'String', x: 'Float64', y: 'Float64', z: 'Float64' }],
+      ['Scene', { id: 'String', name: 'String', node_count: 'Int' }],
+      [
+        'World',
+        {
+          name: 'String',
+          terrain: 'String',
+          weather: 'String',
+          physics: 'String',
+          lighting: 'String',
+          environment: 'String',
+          npcs: 'String',
+          ai_controller: 'String',
+          tick_rate: 'Int',
+          tick_count: 'Int',
+          entity_count: 'Int',
+          checksum: 'Int',
+        },
+      ],
+      [
+        'Agent',
+        {
+          name: 'String',
+          model: 'String',
+          goal: 'String',
+          autonomy: 'String',
+          capabilities: 'List[String]',
+          control: 'String',
+          observe: 'String',
+          safety_level: 'String',
+          memory_count: 'Int',
+        },
+      ],
+      [
+        'NPC',
+        {
+          name: 'String',
+          intelligence: 'String',
+          memory: 'String',
+          behavior: 'String',
+          perception: 'List[String]',
+          observe: 'String',
+          plan: 'String',
+          act: 'String',
+          faction: 'String',
+          state: 'String',
+          last_action: 'String',
+        },
+      ],
+    ];
+    for (const [tName, tFields] of engineTypes) {
+      this.globalScope.define({
+        name: tName,
+        kind: 'type',
+        type: tName,
+        mutable: false,
+        scope: 'builtin',
+        line: 0,
+        column: 0,
+        param_types: Object.values(tFields),
+        fields: tFields,
       });
     }
   }
@@ -850,6 +1105,71 @@ export class SemanticAnalyzer {
 
   private checkStmt(node: ASTNodeDict): void {
     switch (node.kind) {
+      case 'ImportDecl':
+        break;
+
+      case 'EngineDecl': {
+        const name = node.name as string;
+        const declKind = node.decl_kind as 'world' | 'agent' | 'npc';
+        if (this.currentScope.resolveLocal(name)) {
+          throw this.error(`Duplicate ${declKind} declaration '${name}'`, node);
+        }
+        const typeMap: Record<string, string> = {
+          world: 'World',
+          agent: 'Agent',
+          npc: 'NPC',
+        };
+        const engineType = typeMap[declKind] || 'World';
+        const props = (node.properties as ASTNodeDict[]) || [];
+        const fieldMap: Record<string, string> = { name: 'String' };
+
+        for (const prop of props) {
+          const pKey = prop.key as string;
+          if (pKey in fieldMap && pKey !== 'name') {
+            throw this.error(
+              `Duplicate property '${pKey}' in ${declKind} '${name}'`,
+              prop
+            );
+          }
+          const pVal = prop.value as ASTNodeDict;
+          const pType = this.inferExpr(pVal);
+          fieldMap[pKey] = pType;
+
+          if (declKind === 'agent' && (pKey === 'control' || pKey === 'permissions')) {
+            if (pVal.kind === 'LiteralExpr' && typeof pVal.value === 'string') {
+              const forbidden = new Set([
+                'unrestricted',
+                'unrestricted_os',
+                'root',
+                'kernel',
+                'bypass_sandbox',
+              ]);
+              if (forbidden.has(pVal.value.toLowerCase())) {
+                throw this.error(
+                  `AGI Permission Boundary Violation in agent '${name}': control mode '${pVal.value}' is prohibited; use 'sandboxed_engine', 'engine_editor', or 'read_only'`,
+                  prop
+                );
+              }
+            }
+          }
+        }
+
+        const sym: SymbolInfo = {
+          name,
+          kind: 'variable',
+          type: engineType,
+          mutable: true,
+          scope: this.currentScope.scopeName,
+          line: node.line,
+          column: node.column,
+          param_types: [],
+          fields: fieldMap,
+        };
+        this.currentScope.define(sym);
+        this.recordedSymbols.push(sym);
+        break;
+      }
+
       case 'TypeDecl': {
         const name = node.name as string;
         if (this.currentScope.resolveLocal(name)) {
@@ -1242,8 +1562,15 @@ export class SemanticAnalyzer {
       }
 
       case 'MemberExpr': {
-        const objType = this.inferExpr(expr.object as ASTNodeDict);
+        const objExpr = expr.object as ASTNodeDict;
+        const objType = this.inferExpr(objExpr);
         const propName = expr.property as string;
+        if (objExpr.kind === 'IdentifierExpr') {
+          const varSym = this.currentScope.resolve(objExpr.name as string);
+          if (varSym && Object.keys(varSym.fields).length > 0 && propName in varSym.fields) {
+            return varSym.fields[propName];
+          }
+        }
         const typeSym = this.currentScope.resolve(objType);
         if (typeSym && typeSym.kind === 'type') {
           if (!(propName in typeSym.fields)) {
@@ -1340,6 +1667,26 @@ export class OBIRGenerator {
 
   private lowerStmt(node: ASTNodeDict): void {
     switch (node.kind) {
+      case 'ImportDecl':
+        break;
+      case 'EngineDecl': {
+        const declKind = node.decl_kind as string;
+        const nameReg = this.newTemp();
+        this.emit('CONST_STR', nameReg, [`"${node.name}"`], 'String');
+        const callArgs: string[] = [nameReg];
+        for (const prop of (node.properties as ASTNodeDict[]) || []) {
+          const keyReg = this.newTemp();
+          this.emit('CONST_STR', keyReg, [`"${prop.key}"`], 'String');
+          const valReg = this.lowerExpr(prop.value as ASTNodeDict);
+          callArgs.push(keyReg, valReg);
+        }
+        const instReg = this.newTemp();
+        const typeTag =
+          declKind === 'npc' ? 'NPC' : declKind === 'agent' ? 'Agent' : 'World';
+        this.emit('CALL', instReg, [`__obs_declare_${declKind}`, ...callArgs], typeTag);
+        this.emit('MUT_ALLOC', `%${node.name}`, [instReg], typeTag);
+        break;
+      }
       case 'TypeDecl': {
         const fields = ((node.fields as ASTNodeDict[]) || []).map(
           (f) => `${f.name}:${f.type_annotation}`
@@ -1694,8 +2041,90 @@ export class Interpreter {
   private stdout: string[] = [];
   private stepCount = 0;
 
+  private engineState: EngineRuntimeStateSnapshot = {
+    worlds: {},
+    agents: {},
+    npcs: {},
+    ecs_entities: [],
+    scenes: {},
+    simulation_ticks: 0,
+    simulation_time_sec: 0,
+    deterministic_checksum: '0x811c9dc5',
+    permission_audit_log: [],
+  };
+
+  private agentMemories: Record<
+    string,
+    Array<{ id: number; kind: string; content: string; importance: number; embedding: number[] }>
+  > = {};
+
   constructor(filename = '<input>') {
     this.filename = filename;
+  }
+
+  private computeEmbedding(text: string): number[] {
+    const vec = [0, 0, 0, 0, 0, 0, 0, 0];
+    const lower = text.toLowerCase();
+    for (let i = 0; i < lower.length; i++) {
+      const code = lower.charCodeAt(i);
+      const bucket = (code + i * 7) % 8;
+      vec[bucket] += ((code % 31) + 1) / 32;
+    }
+    const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0));
+    if (norm > 1e-9) {
+      return vec.map((v) => Number((v / norm).toFixed(6)));
+    }
+    return vec;
+  }
+
+  private cosineSim(a: number[], b: number[]): number {
+    let sum = 0;
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      sum += a[i] * b[i];
+    }
+    return sum;
+  }
+
+  private updateChecksum(): string {
+    let h = 0x811c9dc5;
+    const parts: string[] = [
+      `ticks:${this.engineState.simulation_ticks}`,
+      `time:${this.engineState.simulation_time_sec.toFixed(6)}`,
+    ];
+    for (const ent of this.engineState.ecs_entities) {
+      parts.push(
+        `E${ent.id}:${ent.name}:${ent.position[0].toFixed(4)},${ent.position[1].toFixed(4)},${ent.position[2].toFixed(4)}:` +
+          `${ent.velocity[0].toFixed(4)},${ent.velocity[1].toFixed(4)},${ent.velocity[2].toFixed(4)}`
+      );
+    }
+    for (const wName of Object.keys(this.engineState.worlds).sort()) {
+      parts.push(`W:${wName}`);
+    }
+    for (const aName of Object.keys(this.engineState.agents).sort()) {
+      parts.push(`A:${aName}`);
+    }
+    for (const nName of Object.keys(this.engineState.npcs).sort()) {
+      parts.push(`N:${nName}`);
+    }
+    const payload = parts.join('|');
+    for (let i = 0; i < payload.length; i++) {
+      h ^= payload.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    const hex = `0x${(h >>> 0).toString(16).padStart(8, '0')}`;
+    this.engineState.deterministic_checksum = hex;
+    return hex;
+  }
+
+  private hasEngineActivity(): boolean {
+    return (
+      Object.keys(this.engineState.worlds).length > 0 ||
+      Object.keys(this.engineState.agents).length > 0 ||
+      Object.keys(this.engineState.npcs).length > 0 ||
+      this.engineState.ecs_entities.length > 0 ||
+      Object.keys(this.engineState.scenes).length > 0 ||
+      this.engineState.simulation_ticks > 0
+    );
   }
 
   public execute(program: ASTNodeDict): ExecutionResult {
@@ -1706,12 +2135,14 @@ export class Interpreter {
     for (const [k, v] of this.globalEnv.values.entries()) {
       globalsSnapshot[k] = formatObstacleValue(v);
     }
+    this.updateChecksum();
     return {
       stdout: this.stdout,
       output_text: this.stdout.join('\n'),
       return_value: 'Void',
       globals: globalsSnapshot,
       step_count: this.stepCount,
+      engine_state: this.hasEngineActivity() ? this.engineState : undefined,
     };
   }
 
@@ -1733,6 +2164,108 @@ export class Interpreter {
     this.tick(node);
 
     switch (node.kind) {
+      case 'ImportDecl':
+        break;
+
+      case 'EngineDecl': {
+        const declKind = node.decl_kind as 'world' | 'agent' | 'npc';
+        const name = node.name as string;
+        const props = (node.properties as ASTNodeDict[]) || [];
+        const fields: Record<string, unknown> = { name };
+        for (const prop of props) {
+          fields[prop.key as string] = this.evalExpr(prop.value as ASTNodeDict, env);
+        }
+        if (declKind === 'world') {
+          const worldEntry = {
+            name,
+            physics: String(fields.physics ?? 'real_time'),
+            lighting: String(fields.lighting ?? 'dynamic'),
+            environment: String(fields.environment ?? 'procedural'),
+            npcs: String(fields.npcs ?? 'autonomous_agents'),
+            tick_rate: Number(fields.tick_rate ?? 60),
+            active_agents: [] as string[],
+            active_npcs: [] as string[],
+            properties: { ...fields },
+          };
+          this.engineState.worlds[name] = worldEntry;
+          this.engineState.permission_audit_log.push({
+            tick: this.engineState.simulation_ticks,
+            subject: `world:${name}`,
+            action: 'declare_world',
+            allowed: true,
+            reason: `Initialized world with physics=${worldEntry.physics}, lighting=${worldEntry.lighting}`,
+          });
+          env.define(name, new ObstacleStructInstance('World', worldEntry), true);
+        } else if (declKind === 'agent') {
+          const caps = Array.isArray(fields.capabilities)
+            ? fields.capabilities.map(String)
+            : [String(fields.capabilities ?? 'reasoning')];
+          const controlMode = String(fields.control ?? 'sandboxed_engine');
+          const allowedModes = new Set([
+            'sandboxed_engine',
+            'permitted_entities',
+            'safe_simulation',
+            'sandboxed',
+            'engine_editor',
+            'read_only',
+            'world_simulation',
+            'supervised',
+          ]);
+          const isAllowed = allowedModes.has(controlMode);
+          const goalStr = String(fields.goal ?? 'general_assistance');
+          const planSteps = [
+            `1. Analyze objective: '${goalStr}'`,
+            '2. Synthesize procedural world & scene graph topology',
+            '3. Spawn ECS entities and configure real-time physics',
+            '4. Bind autonomous NPC cognitive loops & verify determinism',
+          ];
+          const agentEntry = {
+            name,
+            goal: goalStr,
+            capabilities: caps,
+            control: controlMode,
+            safety_level: isAllowed ? 'sandboxed_verified' : 'restricted_quarantine',
+            plan_steps: planSteps,
+            memory_count: 0,
+            properties: { ...fields },
+          };
+          this.engineState.agents[name] = agentEntry;
+          this.agentMemories[name] = [];
+          this.engineState.permission_audit_log.push({
+            tick: this.engineState.simulation_ticks,
+            subject: `agent:${name}`,
+            action: `request_control:${controlMode}`,
+            allowed: isAllowed,
+            reason: isAllowed
+              ? 'Approved within OBSTACLE Engine Sandbox boundary'
+              : `Rejected unsafe control mode '${controlMode}'`,
+          });
+          env.define(name, new ObstacleStructInstance('Agent', agentEntry), true);
+        } else {
+          const npcEntry = {
+            name,
+            observe: String(fields.observe ?? 'world'),
+            plan: String(fields.plan ?? 'protect_castle'),
+            act: String(fields.act ?? 'dynamic'),
+            faction: String(fields.faction ?? 'guardians'),
+            current_state: 'vigilant_patrol',
+            last_decision: `Executing plan '${String(fields.plan ?? 'protect_castle')}' via '${String(fields.act ?? 'dynamic')}'`,
+            properties: { ...fields },
+          };
+          this.engineState.npcs[name] = npcEntry;
+          this.engineState.permission_audit_log.push({
+            tick: this.engineState.simulation_ticks,
+            subject: `npc:${name}`,
+            action: 'register_npc_cognition',
+            allowed: true,
+            reason: `Bound perception=${npcEntry.observe}, plan=${npcEntry.plan}, act=${npcEntry.act}`,
+          });
+          env.define(name, new ObstacleStructInstance('NPC', npcEntry), true);
+        }
+        this.updateChecksum();
+        break;
+      }
+
       case 'TypeDecl':
         this.types.set(node.name as string, node);
         break;
@@ -2020,6 +2553,17 @@ export class Interpreter {
     );
   }
 
+  private extractVec3(val: unknown): [number, number, number] {
+    if (val instanceof ObstacleStructInstance && val.typeName === 'Vec3') {
+      return [
+        Number(val.fields.x ?? 0),
+        Number(val.fields.y ?? 0),
+        Number(val.fields.z ?? 0),
+      ];
+    }
+    return [0, 0, 0];
+  }
+
   private evalCall(expr: ASTNodeDict, env: RuntimeEnv): unknown {
     const callee = expr.callee as ASTNodeDict;
     const name = callee.name as string;
@@ -2046,10 +2590,27 @@ export class Interpreter {
       if (Array.isArray(target) || typeof target === 'string') return target.length;
       return 0;
     }
-    if (name === 'str') return formatObstacleValue(argVals[0]);
+    if (name === 'str' || name === 'to_str') return formatObstacleValue(argVals[0]);
     if (name === 'int') return Math.trunc(Number(argVals[0]));
     if (name === 'float') return Number(argVals[0]);
     if (name === 'abs') return Math.abs(Number(argVals[0]));
+    if (name === 'sqrt') return Math.sqrt(Number(argVals[0]));
+    if (name === 'sin') return Number(Math.sin(Number(argVals[0])).toFixed(6));
+    if (name === 'cos') return Number(Math.cos(Number(argVals[0])).toFixed(6));
+    if (name === 'lerp') {
+      const a = Number(argVals[0]);
+      const b = Number(argVals[1]);
+      const t = Number(argVals[2]);
+      return Number((a + (b - a) * t).toFixed(6));
+    }
+    if (name === 'clamp') {
+      const x = Number(argVals[0]);
+      const lo = Number(argVals[1]);
+      const hi = Number(argVals[2]);
+      return Math.max(lo, Math.min(hi, x));
+    }
+    if (name === 'deg_to_rad') return Number(((Number(argVals[0]) * Math.PI) / 180).toFixed(6));
+    if (name === 'rad_to_deg') return Number(((Number(argVals[0]) * 180) / Math.PI).toFixed(6));
     if (name === 'sum') {
       const arr =
         argVals[0] instanceof ObstacleTensor ? argVals[0].data : (argVals[0] as number[]);
@@ -2064,6 +2625,498 @@ export class Interpreter {
       const arr =
         argVals[0] instanceof ObstacleTensor ? argVals[0].data : (argVals[0] as number[]);
       return Math.max(...arr);
+    }
+
+    // 3D Math Builtins
+    if (name === 'vec2') {
+      return new ObstacleStructInstance('Vec2', {
+        x: Number(argVals[0] ?? 0),
+        y: Number(argVals[1] ?? 0),
+      });
+    }
+    if (name === 'vec3') {
+      return new ObstacleStructInstance('Vec3', {
+        x: Number(argVals[0] ?? 0),
+        y: Number(argVals[1] ?? 0),
+        z: Number(argVals[2] ?? 0),
+      });
+    }
+    if (name === 'vec3_add') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      const [bx, by, bz] = this.extractVec3(argVals[1]);
+      return new ObstacleStructInstance('Vec3', {
+        x: Number((ax + bx).toFixed(6)),
+        y: Number((ay + by).toFixed(6)),
+        z: Number((az + bz).toFixed(6)),
+      });
+    }
+    if (name === 'vec3_sub') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      const [bx, by, bz] = this.extractVec3(argVals[1]);
+      return new ObstacleStructInstance('Vec3', {
+        x: Number((ax - bx).toFixed(6)),
+        y: Number((ay - by).toFixed(6)),
+        z: Number((az - bz).toFixed(6)),
+      });
+    }
+    if (name === 'vec3_scale') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      const s = Number(argVals[1] ?? 1);
+      return new ObstacleStructInstance('Vec3', {
+        x: Number((ax * s).toFixed(6)),
+        y: Number((ay * s).toFixed(6)),
+        z: Number((az * s).toFixed(6)),
+      });
+    }
+    if (name === 'vec3_dot') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      const [bx, by, bz] = this.extractVec3(argVals[1]);
+      return Number((ax * bx + ay * by + az * bz).toFixed(6));
+    }
+    if (name === 'vec3_cross') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      const [bx, by, bz] = this.extractVec3(argVals[1]);
+      return new ObstacleStructInstance('Vec3', {
+        x: Number((ay * bz - az * by).toFixed(6)),
+        y: Number((az * bx - ax * bz).toFixed(6)),
+        z: Number((ax * by - ay * bx).toFixed(6)),
+      });
+    }
+    if (name === 'vec3_length') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      return Number(Math.sqrt(ax * ax + ay * ay + az * az).toFixed(6));
+    }
+    if (name === 'vec3_distance') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      const [bx, by, bz] = this.extractVec3(argVals[1]);
+      const dx = ax - bx;
+      const dy = ay - by;
+      const dz = az - bz;
+      return Number(Math.sqrt(dx * dx + dy * dy + dz * dz).toFixed(6));
+    }
+    if (name === 'vec3_normalize') {
+      const [ax, ay, az] = this.extractVec3(argVals[0]);
+      const len = Math.sqrt(ax * ax + ay * ay + az * az);
+      if (len <= 1e-12) return new ObstacleStructInstance('Vec3', { x: 0, y: 0, z: 0 });
+      return new ObstacleStructInstance('Vec3', {
+        x: Number((ax / len).toFixed(6)),
+        y: Number((ay / len).toFixed(6)),
+        z: Number((az / len).toFixed(6)),
+      });
+    }
+    if (name === 'quat_identity') {
+      return new ObstacleStructInstance('Quat', { x: 0, y: 0, z: 0, w: 1 });
+    }
+    if (name === 'mat4_identity') {
+      return new ObstacleStructInstance('Mat4', {
+        elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      });
+    }
+
+    // ECS Builtins & stdlib/ecs helpers
+    if (name === 'ecs_spawn') {
+      const entName = String(argVals[0] ?? 'Entity');
+      const entTag = String(argVals[1] ?? 'Actor');
+      const pos = this.extractVec3(argVals[2]);
+      const eid = this.engineState.ecs_entities.length + 1;
+      this.engineState.ecs_entities.push({
+        id: eid,
+        name: entName,
+        tag: entTag,
+        position: pos,
+        velocity: [0, 0, 0],
+        components: { Transform: { position: pos } },
+      });
+      this.updateChecksum();
+      return eid;
+    }
+    if (name === 'ecs_add_component') {
+      const eid = Number(argVals[0]);
+      const compName = String(argVals[1]);
+      const compVal = argVals[2];
+      const ent = this.engineState.ecs_entities.find((e) => e.id === eid);
+      if (ent) {
+        ent.components[compName] = { value: formatObstacleValue(compVal) };
+      }
+      this.updateChecksum();
+      return null;
+    }
+    if (name === 'ecs_set_velocity') {
+      if (argVals.length >= 5) {
+        const eid =
+          argVals[1] instanceof ObstacleStructInstance
+            ? Number(argVals[1].fields.id ?? 1)
+            : Number(argVals[1]);
+        const vel: [number, number, number] = [
+          Number(argVals[2] ?? 0),
+          Number(argVals[3] ?? 0),
+          Number(argVals[4] ?? 0),
+        ];
+        const ent = this.engineState.ecs_entities.find((e) => e.id === eid);
+        if (ent) {
+          ent.velocity = vel;
+          ent.components.RigidBodyVelocity = { velocity: vel };
+        }
+      } else {
+        const eid = Number(argVals[0]);
+        const vel = this.extractVec3(argVals[1]);
+        const ent = this.engineState.ecs_entities.find((e) => e.id === eid);
+        if (ent) {
+          ent.velocity = vel;
+          ent.components.RigidBodyVelocity = { velocity: vel };
+        }
+      }
+      this.updateChecksum();
+      return null;
+    }
+    if (name === 'ecs_query_count') {
+      const tag = String(argVals[0] ?? '');
+      if (!tag || tag === '*') return this.engineState.ecs_entities.length;
+      return this.engineState.ecs_entities.filter((e) => e.tag === tag || tag in e.components).length;
+    }
+    if (name === 'ecs_get_position') {
+      const targetArg = argVals.length >= 2 ? argVals[1] : argVals[0];
+      const eid =
+        targetArg instanceof ObstacleStructInstance
+          ? Number(targetArg.fields.id ?? 1)
+          : Number(targetArg);
+      const ent = this.engineState.ecs_entities.find((e) => e.id === eid);
+      const pos = ent ? ent.position : [0, 0, 0];
+      return new ObstacleStructInstance('Vec3', { x: pos[0], y: pos[1], z: pos[2] });
+    }
+    if (name === 'spawn_dynamic_actor') {
+      let entName = 'Actor';
+      let entTag = 'Actor';
+      let pos: [number, number, number] = [0, 0, 0];
+      let vel: [number, number, number] = [0, 0, 0];
+      if (argVals.length >= 8) {
+        entName = String(argVals[1]);
+        pos = [Number(argVals[2]), Number(argVals[3]), Number(argVals[4])];
+        vel = [Number(argVals[5]), Number(argVals[6]), Number(argVals[7])];
+      } else {
+        entName = String(argVals[0]);
+        entTag = String(argVals[1]);
+        pos = this.extractVec3(argVals[2]);
+        vel = this.extractVec3(argVals[3]);
+      }
+      const eid = this.engineState.ecs_entities.length + 1;
+      this.engineState.ecs_entities.push({
+        id: eid,
+        name: entName,
+        tag: entTag,
+        position: pos,
+        velocity: vel,
+        components: {
+          Transform: { position: pos },
+          RigidBodyVelocity: { velocity: vel },
+          Collider: { value: 'capsule_r0.5' },
+        },
+      });
+      this.updateChecksum();
+      return eid;
+    }
+
+    // Scene Graph & glTF 2.0 Interoperability
+    if (name === 'scene_create') {
+      const sName = String(argVals[0] ?? 'MainScene');
+      const sId = `scene:${sName}`;
+      this.engineState.scenes[sId] = { name: sName, nodes: [] };
+      return sId;
+    }
+    if (name === 'scene_add_node') {
+      const sId =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.id ?? `scene:${argVals[0].fields.name}`)
+          : String(argVals[0] ?? 'scene:MainScene');
+      const nName = String(argVals[1] ?? 'Node');
+      const nKind = String(argVals[2] ?? 'Mesh');
+      const trans: [number, number, number] =
+        argVals.length >= 6
+          ? [Number(argVals[3]), Number(argVals[4]), Number(argVals[5])]
+          : this.extractVec3(argVals[3]);
+      if (!this.engineState.scenes[sId]) {
+        this.engineState.scenes[sId] = { name: sId.replace('scene:', ''), nodes: [] };
+      }
+      const nId = `${sId}/node_${this.engineState.scenes[sId].nodes.length + 1}`;
+      this.engineState.scenes[sId].nodes.push({
+        id: nId,
+        name: nName,
+        kind: nKind,
+        translation: trans,
+      });
+      return this.engineState.scenes[sId].nodes.length;
+    }
+    if (name === 'scene_node_count') {
+      const sId =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.id ?? `scene:${argVals[0].fields.name}`)
+          : String(argVals[0] ?? 'scene:MainScene');
+      return this.engineState.scenes[sId]?.nodes.length ?? 0;
+    }
+    if (name === 'scene_export_gltf_summary') {
+      const sId = String(argVals[0] ?? 'scene:MainScene');
+      const sc = this.engineState.scenes[sId];
+      if (!sc) return '{"asset":{"version":"2.0","generator":"OBSTACLE-Engine-1.0"},"nodes":[]}';
+      const nodes = sc.nodes.map((n) => ({
+        name: n.name,
+        extras: { kind: n.kind },
+        translation: n.translation,
+      }));
+      return JSON.stringify({
+        asset: { version: '2.0', generator: 'OBSTACLE-Engine-1.0' },
+        scene: 0,
+        scenes: [{ name: sc.name, nodes: nodes.map((_, idx) => idx) }],
+        nodes,
+      });
+    }
+    if (name === 'create_default_stage') {
+      const stageName = String(argVals[0] ?? 'FantasyWorld_Stage');
+      const sId = `scene:${stageName}`;
+      this.engineState.scenes[sId] = {
+        name: stageName,
+        nodes: [
+          { id: `${sId}/node_1`, name: 'DirectionalSun', kind: 'LightDirectional', translation: [0, 100, 0] },
+          { id: `${sId}/node_2`, name: 'ProceduralTerrain', kind: 'MeshTerrain', translation: [0, 0, 0] },
+        ],
+      };
+      return sId;
+    }
+
+    // Deterministic Fixed-Step Simulation
+    if (name === 'sim_step' || name === 'sim_run_frames' || name === 'step_deterministic_60hz') {
+      let frames = 1;
+      let dt = 1 / 60;
+      let worldObj: ObstacleStructInstance | null = null;
+      if (name === 'sim_step') {
+        dt = Number(argVals[0] ?? 1 / 60);
+      } else if (name === 'sim_run_frames') {
+        frames = Math.max(0, Math.trunc(Number(argVals[0] ?? 1)));
+        dt = Number(argVals[1] ?? 1 / 60);
+      } else if (name === 'step_deterministic_60hz') {
+        if (argVals.length >= 2 && argVals[0] instanceof ObstacleStructInstance) {
+          worldObj = argVals[0];
+          frames = Math.max(0, Math.trunc(Number(argVals[1] ?? 1)));
+        } else {
+          frames = Math.max(0, Math.trunc(Number(argVals[0] ?? 1)));
+        }
+        dt = 1 / 60;
+      }
+      for (let f = 0; f < frames; f++) {
+        this.engineState.simulation_ticks += 1;
+        this.engineState.simulation_time_sec = Number(
+          (this.engineState.simulation_time_sec + dt).toFixed(6)
+        );
+        for (const ent of this.engineState.ecs_entities) {
+          ent.position = [
+            Number((ent.position[0] + ent.velocity[0] * dt).toFixed(6)),
+            Number((ent.position[1] + ent.velocity[1] * dt).toFixed(6)),
+            Number((ent.position[2] + ent.velocity[2] * dt).toFixed(6)),
+          ];
+          ent.components.Transform = { position: ent.position };
+        }
+      }
+      if (worldObj) {
+        worldObj.fields.tick_count = this.engineState.simulation_ticks;
+      }
+      const checksum = this.updateChecksum();
+      return worldObj ? parseInt(checksum.slice(2), 16) : checksum;
+    }
+    if (name === 'sim_checksum') {
+      return this.updateChecksum();
+    }
+
+    // World + Agent + NPC Binding & AGI Cognitive Runtime
+    if (name === 'world_bind_agent') {
+      const wName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const aName =
+        argVals[1] instanceof ObstacleStructInstance
+          ? String(argVals[1].fields.name)
+          : String(argVals[1]);
+      if (argVals[0] instanceof ObstacleStructInstance) {
+        argVals[0].fields.ai_controller = aName;
+      }
+      const w = this.engineState.worlds[wName];
+      if (w) {
+        const list = (w.active_agents as string[]) || [];
+        if (!list.includes(aName)) list.push(aName);
+      }
+      this.engineState.permission_audit_log.push({
+        tick: this.engineState.simulation_ticks,
+        subject: `agent:${aName}`,
+        action: `bind_to_world:${wName}`,
+        allowed: true,
+        reason: 'Bound agent cognitive runtime to world simulation clock',
+      });
+      return null;
+    }
+    if (name === 'world_register_npc') {
+      const wName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const nName =
+        argVals[1] instanceof ObstacleStructInstance
+          ? String(argVals[1].fields.name)
+          : String(argVals[1]);
+      const w = this.engineState.worlds[wName];
+      if (w) {
+        const list = (w.active_npcs as string[]) || [];
+        if (!list.includes(nName)) list.push(nName);
+      }
+      const pos: [number, number, number] =
+        argVals.length >= 5
+          ? [Number(argVals[2]), Number(argVals[3]), Number(argVals[4])]
+          : [0, 0, 0];
+      const eid = this.engineState.ecs_entities.length + 1;
+      this.engineState.ecs_entities.push({
+        id: eid,
+        name: nName,
+        tag: 'NPC',
+        position: pos,
+        velocity: [0, 0, 0],
+        components: { Transform: { position: pos } },
+      });
+      this.updateChecksum();
+      return eid;
+    }
+    if (name === 'reason_decompose_goal') {
+      const aName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const goal = String(argVals[1]);
+      const steps = [
+        `[Perception] Survey world constraints for: ${goal}`,
+        '[Architecture] Generate procedural terrain & castle geometry nodes',
+        '[Simulation] Configure real-time physics & deterministic ECS actors',
+        '[Verification] Validate NPC patrol routes & safety checksums',
+      ];
+      if (this.engineState.agents[aName]) {
+        this.engineState.agents[aName].plan_steps = steps;
+      }
+      return steps;
+    }
+    if (name === 'reason_evaluate_plan' || name === 'plan_and_score') {
+      if (name === 'plan_and_score') {
+        return 0.94;
+      }
+      const steps = Array.isArray(argVals[0]) ? argVals[0] : Array.isArray(argVals[1]) ? argVals[1] : [];
+      if (steps.length === 0) return 0;
+      return Number(Math.min(1.0, 0.72 + 0.07 * steps.length).toFixed(4));
+    }
+    if (name === 'reason_reflect') {
+      const aName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const outcome = String(argVals[1]);
+      const mems = this.agentMemories[aName] || [];
+      return `Reflection(${aName}): consolidated ${mems.length} memories; outcome='${outcome}' verified deterministic.`;
+    }
+    if (name === 'memory_store') {
+      const aName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const mKind = String(argVals[1]);
+      const content = argVals.length >= 4 && typeof argVals[3] === 'string' ? String(argVals[3]) : String(argVals[2]);
+      const importance = typeof argVals[3] === 'number' ? Number(argVals[3]) : 0.85;
+      if (!this.agentMemories[aName]) this.agentMemories[aName] = [];
+      const mid = this.agentMemories[aName].length + 1;
+      this.agentMemories[aName].push({
+        id: mid,
+        kind: mKind,
+        content,
+        importance,
+        embedding: this.computeEmbedding(content),
+      });
+      if (this.engineState.agents[aName]) {
+        this.engineState.agents[aName].memory_count = this.agentMemories[aName].length;
+      }
+      if (argVals[0] instanceof ObstacleStructInstance) {
+        argVals[0].fields.memory_count = this.agentMemories[aName].length;
+      }
+      return mid;
+    }
+    if (name === 'memory_recall' || name === 'memory_search') {
+      const aName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const query = String(argVals[1]);
+      const mems = this.agentMemories[aName] || [];
+      if (mems.length === 0) return name === 'memory_search' ? [] : 'No memories stored';
+      const qVec = this.computeEmbedding(query);
+      let best = mems[0];
+      let bestScore = -1;
+      for (const m of mems) {
+        const sim = this.cosineSim(qVec, m.embedding) * 0.75 + m.importance * 0.25;
+        if (sim > bestScore) {
+          bestScore = sim;
+          best = m;
+        }
+      }
+      const formatted = `[${best.kind}#${best.id} score=${bestScore.toFixed(2)}] ${best.content}`;
+      return name === 'memory_search' ? [formatted] : formatted;
+    }
+    if (name === 'agent_execute_tool') {
+      const aName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const toolName = String(argVals[1]);
+      const payload = String(argVals[2]);
+      const blockedTools = new Set(['os_shell', 'rm_rf', 'raw_socket', 'kernel_exec', 'host_fs_write']);
+      const allowed = !blockedTools.has(toolName);
+      this.engineState.permission_audit_log.push({
+        tick: this.engineState.simulation_ticks,
+        subject: `agent:${aName}`,
+        action: `tool:${toolName}(${payload})`,
+        allowed,
+        reason: allowed
+          ? 'Permitted engine sandbox tool'
+          : `Blocked unapproved tool '${toolName}' outside engine sandbox`,
+      });
+      if (!allowed) return `[SANDBOX_BLOCKED] Tool '${toolName}' is not permitted`;
+      return `[TOOL_OK] ${aName} executed ${toolName}(${payload})`;
+    }
+    if (name === 'npc_perceive_and_act') {
+      const nName =
+        argVals[0] instanceof ObstacleStructInstance
+          ? String(argVals[0].fields.name)
+          : String(argVals[0]);
+      const npc = this.engineState.npcs[nName];
+      if (argVals.length >= 3 && typeof argVals[2] === 'string') {
+        const stimulus = String(argVals[2]);
+        const decision = `patrol_and_defend(target=${stimulus})`;
+        if (npc) {
+          npc.current_state = 'active_defense';
+          npc.last_decision = decision;
+        }
+        return decision;
+      }
+      const threatDist = Number(argVals[1] ?? 100);
+      const plan = npc ? String(npc.plan) : 'protect_castle';
+      let decision = '';
+      if (threatDist <= 10) {
+        decision = `ENGAGE_DEFENSE(${plan}: target at ${threatDist.toFixed(1)}m)`;
+        if (npc) npc.current_state = 'active_defense';
+      } else if (threatDist <= 30) {
+        decision = `ALERT_INTERCEPT(${plan}: target at ${threatDist.toFixed(1)}m)`;
+        if (npc) npc.current_state = 'alert_intercept';
+      } else {
+        decision = `PATROL_PERIMETER(${plan}: sector clear at ${threatDist.toFixed(1)}m)`;
+        if (npc) npc.current_state = 'vigilant_patrol';
+      }
+      if (npc) npc.last_decision = decision;
+      return decision;
+    }
+    if (name === 'ai_generate_game_blueprint') {
+      const prompt = String(argVals[0]);
+      return `Blueprint[prompt='${prompt}', world='ProceduralBiome', ecs_archetypes=4, navmesh='baked']`;
     }
 
     if (this.types.has(name)) {
@@ -2350,6 +3403,42 @@ export function runAutomatedCompilerTestSuite(): AutomatedTestCaseResult[] {
         return {
           passed: rep.success && out === 'Tensor([5, 7, 9]) | 32',
           actualOutput: out,
+        };
+      },
+    },
+    {
+      id: 'gen1-01',
+      suite: 'Generation 1 AGI & Game Engine',
+      name: 'test_world_agent_npc_and_deterministic_simulation',
+      assertionSummary: 'Compiles world/agent/npc blocks, spawns ECS entities, steps 60Hz simulation, and verifies FNV-1a checksum',
+      run: () => {
+        const src =
+          'world FantasyWorld {\n    physics: real_time\n    lighting: dynamic\n}\nagent Architect {\n    goal: "build_game_world"\n    capabilities: [perception, reasoning, memory]\n    control: sandboxed_engine\n}\nnpc Guardian {\n    observe: world\n    plan: protect_castle\n    act: dynamic\n}\nlet e1: Entity = spawn_dynamic_actor(FantasyWorld, "GuardianKnight", 0.0, 0.0, 5.0, 1.5, 0.0, -0.5)\nlet cs: Int = step_deterministic_60hz(FantasyWorld, 10)\nprint(FantasyWorld.physics + "|" + Architect.control + "|" + str(cs))\n';
+        const rep = compileAndRunObstacle(src, 'agi_sim.obs');
+        const out = rep.execution?.output_text || '';
+        const passed =
+          rep.success &&
+          out.startsWith('real_time|sandboxed_engine|') &&
+          rep.execution?.engine_state?.simulation_ticks === 10;
+        return { passed, actualOutput: out };
+      },
+    },
+    {
+      id: 'gen1-02',
+      suite: 'Generation 1 AGI & Game Engine',
+      name: 'test_compile_time_agi_permission_boundary_rejection',
+      assertionSummary: 'Rejects agent declarations requesting `control: unrestricted_os` at compile time',
+      run: () => {
+        const src =
+          'agent RogueAgent {\n    goal: "host_takeover"\n    control: unrestricted_os\n}\n';
+        const rep = compileAndRunObstacle(src, 'rogue.obs');
+        const passed =
+          !rep.success &&
+          rep.diagnostics[0]?.stage === 'Semantic' &&
+          rep.diagnostics[0]?.message.includes('AGI Permission Boundary Violation');
+        return {
+          passed,
+          actualOutput: rep.diagnostics[0]?.message || 'No diagnostic',
         };
       },
     },

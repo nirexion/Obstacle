@@ -1,0 +1,7 @@
+# OBSTACLE Standard Library — Generation 1 `animation` Module
+# Keyframe interpolation and blend-weight evaluation
+
+module animation
+
+fn blend_scalar(start_val: Float64, end_val: Float64, weight: Float64) -> Float64:
+    return lerp(start_val, end_val, clamp(weight, 0.0, 1.0))

@@ -1,0 +1,6 @@
+# OBSTACLE Standard Library — Generation 1 `reasoning` Module
+module reasoning
+
+fn decompose_and_reflect(ag: Agent, goal: String, observation: String) -> String:
+    let steps: List[String] = reason_decompose_goal(ag, goal)
+    return reason_reflect(ag, observation + " (" + str(len(steps)) + " steps)")

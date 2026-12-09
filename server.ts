@@ -9,6 +9,14 @@ import { createServer as createViteServer } from 'vite';
 const execFileAsync = promisify(execFile);
 const ROOT_DIR = process.cwd();
 const OBSTACLE_DIR = path.join(ROOT_DIR, 'Obstacle');
+const NATIVE_OBS_BIN = path.join(
+  OBSTACLE_DIR,
+  'native',
+  'rust-compiler',
+  'target',
+  'release',
+  process.platform === 'win32' ? 'obs-native.exe' : 'obs-native'
+);
 
 async function invokePythonObsCli(args: string[]): Promise<{
   exitCode: number;
@@ -16,12 +24,8 @@ async function invokePythonObsCli(args: string[]): Promise<{
   stderr: string;
 }> {
   try {
-    const { stdout, stderr } = await execFileAsync('python3', ['-m', 'cli.obs', ...args], {
-      cwd:ROOT_DIR,
-      env: {
-        ...process.env,
-        PYTHONPATH: OBSTACLE_DIR,
-      },
+    const { stdout, stderr } = await execFileAsync(NATIVE_OBS_BIN, args, {
+      cwd: ROOT_DIR,
       timeout: 8000,
     });
     return { exitCode: 0, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() };
@@ -38,6 +42,17 @@ async function invokePythonObsCli(args: string[]): Promise<{
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  // GET /api/obs/native-status: Report Native Rust + C++20 OBIR VM Toolchain status
+  app.get('/api/obs/native-status', async (_req, res) => {
+    const ver = await invokePythonObsCli(['--version']);
+    res.json({
+      nativeBinaryExists: fs.existsSync(NATIVE_OBS_BIN),
+      version: ver.stdout,
+      architecture: 'Rust 1.75 Frontend (obstacle_compiler) + C++20 OBIR Virtual Machine (libobstacle_vm, ABI v1.0.0)',
+      pythonRequired: false,
+    });
+  });
 
   // POST /api/obs/compile: Compile and optionally execute .obs source through the real Python OBSTACLE compiler & OBIR VM
   app.post('/api/obs/compile', async (req, res) => {

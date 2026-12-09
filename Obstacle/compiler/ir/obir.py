@@ -9,6 +9,7 @@ from compiler.parser.ast_nodes import (
     Program,
     FnDecl,
     TypeDecl,
+    EngineDecl,
     VarDecl,
     AssignStmt,
     IfStmt,
@@ -559,7 +560,41 @@ class OBIRGenerator:
                 line=node.line,
                 column=node.column,
             )
+        elif isinstance(node, EngineDecl):
+            type_map = {"world": "World", "agent": "Agent", "npc": "NPC"}
+            static_type = type_map.get(node.decl_kind, "Any")
+            name_reg = self._new_temp()
+            self._emit(
+                "CONST_STR",
+                dest=name_reg,
+                operands=[node.name],
+                type_tag="String",
+                line=node.line,
+                column=node.column,
+            )
+            arg_regs: List[str] = [name_reg]
+            for prop in node.properties:
+                p_reg = self._lower_expr(prop.value)
+                arg_regs.append(f"{prop.name}={p_reg}")
+            inst_reg = self._new_temp()
+            self._emit(
+                "CALL",
+                dest=inst_reg,
+                operands=[f"__obs_declare_{node.decl_kind}", *arg_regs],
+                type_tag=static_type,
+                line=node.line,
+                column=node.column,
+            )
+            self._emit(
+                "MUT_ALLOC",
+                dest=f"%{node.name}",
+                operands=[inst_reg],
+                type_tag=static_type,
+                line=node.line,
+                column=node.column,
+            )
         elif isinstance(node, FnDecl):
+
             fn_stream: List[OBIRInstruction] = []
             prev_stream = self.active_stream
             self.active_stream = fn_stream

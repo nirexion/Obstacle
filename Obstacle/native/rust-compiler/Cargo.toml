@@ -1,0 +1,20 @@
+[package]
+name = "obstacle_compiler"
+version = "0.2.0"
+edition = "2021"
+authors = ["OBSTACLE Language Engineering Team"]
+description = "OBSTACLE Native Rust Compiler Frontend, Static Type Checker, OBIR Generator, and C++20 Runtime Driver"
+license = "MIT"
+build = "build.rs"
+
+[lib]
+name = "obstacle_compiler"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "obs-native"
+path = "src/main.rs"
+
+[dependencies]
+# Offline-first zero-external-crate design: uses Rust std + linked C++20 libobstacle_vm

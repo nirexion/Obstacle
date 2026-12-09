@@ -1,0 +1,15 @@
+# OBSTACLE Standard Library — Generation 1 `collections` Module
+# Functional collection helpers and immutable list operations
+
+module collections
+
+fn list_head(items: List[String]) -> String:
+    if len(items) == 0:
+        return ""
+    return items[0]
+
+fn list_contains_str(items: List[String], needle: String) -> Bool:
+    for item in items:
+        if item == needle:
+            return true
+    return false

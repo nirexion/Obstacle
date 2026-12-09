@@ -1,0 +1,11 @@
+# OBSTACLE Standard Library — Generation 1 `physics` Module
+# Deterministic rigid-body integration and spatial collision helpers
+
+module physics
+
+fn integrate_kinematic(position: Vec3, velocity: Vec3, dt: Float64) -> Vec3:
+    return vec3_add(position, vec3_scale(velocity, dt))
+
+fn sphere_overlap(center_a: Vec3, radius_a: Float64, center_b: Vec3, radius_b: Float64) -> Bool:
+    let dist: Float64 = vec3_distance(center_a, center_b)
+    return dist <= (radius_a + radius_b)

@@ -10,5 +10,6 @@ coverage/
 .aistudio/
 __pycache__/
 *.pyc
-
-
+Obstacle/native/cpp-runtime/build/
+Obstacle/native/rust-compiler/target/
+Obstacle/native/build/

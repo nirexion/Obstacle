@@ -1,0 +1,7 @@
+# OBSTACLE Standard Library — Generation 1 `multimodal` Module
+# Unified perception descriptor binding text, spatial telemetry, and world observations
+
+module multimodal
+
+fn encode_observation(ag: Agent, modality: String, key: String, payload: String) -> Void:
+    memory_store(ag, "episodic", key, "[" + modality + "] " + payload)

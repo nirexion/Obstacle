@@ -41,6 +41,7 @@ from compiler.parser.ast_nodes import (
     ReturnStmt,
     TensorExpr,
     TypeDecl,
+    EngineDecl,
     UnaryExpr,
     VarDecl,
     WhileStmt,
@@ -108,9 +109,16 @@ class ModuleResolver:
                     if resolved not in self.search_paths:
                         self.search_paths.append(resolved)
 
+        stdlib_dir = Path(__file__).resolve().parent.parent.parent / "stdlib"
+        if stdlib_dir.is_dir():
+            stdlib_str = str(stdlib_dir)
+            if stdlib_str not in self.search_paths:
+                self.search_paths.append(stdlib_str)
+
         self._resolved_cache: Dict[str, CompiledModuleUnit] = {}
         self._visiting_stack: List[str] = []
         self._topological_order: List[CompiledModuleUnit] = []
+
 
     def find_module_file(
         self,
@@ -385,8 +393,9 @@ class ModuleResolver:
         exported = [
             s
             for s in local_symbols
-            if s.scope_name == "global" and s.kind in ("function", "type", "variable")
+            if s.scope_name == "global" and s.kind in ("function", "type", "variable", "world", "agent", "npc")
         ]
+
         # Also include any transitive exported symbols so indirect imports or re-checks resolve
         for du in dep_units:
             for sym in du.exported_symbols:

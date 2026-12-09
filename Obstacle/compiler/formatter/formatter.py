@@ -34,7 +34,9 @@ from compiler.parser.ast_nodes import (
     ReturnStmt,
     TensorExpr,
     TypeDecl,
+    EngineDecl,
     UnaryExpr,
+
     VarDecl,
     WhileStmt,
 )
@@ -181,6 +183,24 @@ class ObstacleFormatter:
                 emit_preceding_comments(f.line, indent_level + 1)
                 out_lines.append(attach_inline(f"{field_prefix}{f.name}: {f.type_annotation}", f.line))
             return
+
+        if isinstance(node, EngineDecl):
+            prop_prefix = self.indent_unit * (indent_level + 1)
+            if node.use_braces:
+                out_lines.append(attach_inline(f"{prefix}{node.decl_kind} {node.name} {{", node.line))
+                for p in node.properties:
+                    emit_preceding_comments(p.line, indent_level + 1)
+                    val_str = self._format_expr(p.value)
+                    out_lines.append(attach_inline(f"{prop_prefix}{p.name}: {val_str}", p.line))
+                out_lines.append(f"{prefix}}}")
+            else:
+                out_lines.append(attach_inline(f"{prefix}{node.decl_kind} {node.name}:", node.line))
+                for p in node.properties:
+                    emit_preceding_comments(p.line, indent_level + 1)
+                    val_str = self._format_expr(p.value)
+                    out_lines.append(attach_inline(f"{prop_prefix}{p.name}: {val_str}", p.line))
+            return
+
 
         if isinstance(node, FnDecl):
             params_str = ", ".join(f"{p.name}: {p.type_annotation}" for p in node.params)

@@ -1,0 +1,10 @@
+# OBSTACLE Standard Library — Generation 1 `scene` Module
+# Provides hierarchical 3D scene graphs and glTF 2.0 interoperability.
+
+module scene
+
+fn create_default_stage(stage_name: String) -> Scene:
+    let sc: Scene = scene_create(stage_name)
+    scene_add_node(sc, "DirectionalSun", "LightDirectional", 0.0, 100.0, 0.0)
+    scene_add_node(sc, "ProceduralTerrain", "MeshTerrain", 0.0, 0.0, 0.0)
+    return sc

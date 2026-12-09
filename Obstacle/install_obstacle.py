@@ -63,7 +63,7 @@ def _sha256_b64(data: bytes) -> str:
 def collect_package_files(source_root: Path) -> list[tuple[Path, str]]:
     """Return list of (absolute_path, relative_posix_path) for package source files."""
     collected: list[tuple[Path, str]] = []
-    for pkg in ("compiler", "runtime", "lsp", "cli", "tests", "examples", "editors"):
+    for pkg in ("compiler", "runtime", "lsp", "cli", "stdlib", "tests", "examples", "editors"):
         pkg_dir = source_root / pkg
         if not pkg_dir.exists():
             continue
@@ -72,6 +72,7 @@ def collect_package_files(source_root: Path) -> list[tuple[Path, str]]:
                 rel = path.relative_to(source_root).as_posix()
                 collected.append((path, rel))
     return collected
+
 
 
 def install_to_prefix(source_root: Path, prefix: Path) -> Path:

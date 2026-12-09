@@ -31,6 +31,16 @@ jobs:
           python3 -m pip install --upgrade pip setuptools wheel build
           python3 -m pip install -r Obstacle/requirements.txt
 
+      - name: Build and verify Native C++20 OBIR Virtual Machine (CMake + CTest) & Rust Compiler (Cargo)
+        run: |
+          cmake -S Obstacle/native/cpp-runtime -B Obstacle/native/cpp-runtime/build
+          cmake --build Obstacle/native/cpp-runtime/build
+          ctest --test-dir Obstacle/native/cpp-runtime/build --output-on-failure -V
+          cargo test --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --nocapture
+          cargo build --release --manifest-path Obstacle/native/rust-compiler/Cargo.toml
+          ./Obstacle/native/rust-compiler/target/release/obs-native --version
+          ./Obstacle/native/rust-compiler/target/release/obs-native test
+
       - name: Run Python compiler, OBIR, LSP, VS Code extension, formatter, debugger & module tests
         run: |
           PYTHONPATH=Obstacle python3 -m unittest discover -s Obstacle/tests -p "test_*.py" -v

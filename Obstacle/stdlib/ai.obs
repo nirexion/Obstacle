@@ -1,0 +1,8 @@
+# OBSTACLE Standard Library — Generation 1 `ai` Module
+# Provides AGI reasoning, persistent episodic/semantic memory, and sandboxed agent execution.
+
+module ai
+
+fn plan_and_score(ag: Agent, objective: String) -> Float64:
+    let steps: List[String] = reason_decompose_goal(ag, objective)
+    return reason_evaluate_plan(ag, steps)

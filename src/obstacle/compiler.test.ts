@@ -58,8 +58,59 @@ test('Semantic Type Checker rejects static type mismatch and undefined variables
 
 test('Automated compiler test suite runner passes 100% of built-in checks', () => {
   const suiteResults = runAutomatedCompilerTestSuite();
-  assert.ok(suiteResults.length >= 10);
+  assert.ok(suiteResults.length >= 12);
   for (const tc of suiteResults) {
     assert.equal(tc.passed, true, `Expected test ${tc.name} to pass, got: ${tc.actualOutput}`);
   }
 });
+
+test('Generation 1 AGI & Game Engine: compiles world, agent, npc and runs deterministic ECS simulation', () => {
+  const src = `
+world FantasyWorld {
+    physics: real_time
+    lighting: dynamic
+    environment: procedural
+    npcs: autonomous_agents
+}
+
+agent Architect {
+    goal: "build_game_world"
+    capabilities: [perception, reasoning, memory, coding, modelling]
+    control: sandboxed_engine
+}
+
+npc Guardian {
+    observe: world
+    plan: protect_castle
+    act: dynamic
+}
+
+let e1: Entity = spawn_dynamic_actor(FantasyWorld, "GuardianKnight", 0.0, 0.0, 5.0, 1.5, 0.0, 0.5)
+let cs1: Int = step_deterministic_60hz(FantasyWorld, 60)
+print(FantasyWorld.physics + "|" + Architect.control + "|" + Guardian.plan)
+`;
+  const r1 = compileAndRunObstacle(src, 'gen1.obs');
+  const r2 = compileAndRunObstacle(src, 'gen1.obs');
+  assert.equal(r1.success, true);
+  assert.equal(r1.execution?.output_text, 'real_time|sandboxed_engine|protect_castle');
+  assert.ok(r1.execution?.engine_state);
+  assert.equal(r1.execution?.engine_state?.simulation_ticks, 60);
+  assert.equal(
+    r1.execution?.engine_state?.deterministic_checksum,
+    r2.execution?.engine_state?.deterministic_checksum
+  );
+});
+
+test('Generation 1 AGI Permission Boundary: rejects unrestricted_os control mode at compile time', () => {
+  const src = `
+agent UnsafeAgent {
+    goal: "Modify host system"
+    control: unrestricted_os
+}
+`;
+  const report = compileAndRunObstacle(src, 'unsafe_agent.obs');
+  assert.equal(report.success, false);
+  assert.equal(report.diagnostics[0].stage, 'Semantic');
+  assert.match(report.diagnostics[0].message, /AGI Permission Boundary Violation/);
+});
+

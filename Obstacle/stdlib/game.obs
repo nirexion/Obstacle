@@ -1,0 +1,5 @@
+# OBSTACLE Standard Library — Generation 1 `game`, `physics`, `graphics`, `collections`, `io`, `network`, `audio`, `animation`, `neural`, `multimodal`
+module game
+
+fn bind_world_intelligence(w: World, ag: Agent) -> Bool:
+    return world_bind_agent(w, ag)

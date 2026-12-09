@@ -1,0 +1,5 @@
+# OBSTACLE Standard Library — Generation 1 `agents` Module
+module agents
+
+fn execute_supervised_tool(ag: Agent, tool_name: String, target: String) -> String:
+    return agent_execute_tool(ag, tool_name, target)

@@ -1,0 +1,14 @@
+# OBSTACLE Standard Library — Generation 1 `neural` Module
+# Differentiable activation and vector similarity primitives
+
+module neural
+
+fn relu(x: Float64) -> Float64:
+    if x < 0.0:
+        return 0.0
+    return x
+
+fn step_activation(x: Float64, threshold: Float64) -> Float64:
+    if x >= threshold:
+        return 1.0
+    return 0.0

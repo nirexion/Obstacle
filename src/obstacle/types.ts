@@ -123,12 +123,49 @@ export interface OBIRModule {
   text: string;
 }
 
+export interface EngineRuntimeStateSnapshot {
+  worlds: Record<string, Record<string, unknown>>;
+  agents: Record<string, Record<string, unknown>>;
+  npcs: Record<string, Record<string, unknown>>;
+  ecs_entities: Array<{
+    id: number;
+    name: string;
+    tag: string;
+    position: [number, number, number];
+    velocity: [number, number, number];
+    components: Record<string, Record<string, unknown>>;
+  }>;
+  scenes: Record<
+    string,
+    {
+      name: string;
+      nodes: Array<{
+        id: string;
+        name: string;
+        kind: string;
+        translation: [number, number, number];
+      }>;
+    }
+  >;
+  simulation_ticks: number;
+  simulation_time_sec: number;
+  deterministic_checksum: string;
+  permission_audit_log: Array<{
+    tick: number;
+    subject: string;
+    action: string;
+    allowed: boolean;
+    reason: string;
+  }>;
+}
+
 export interface ExecutionResult {
   stdout: string[];
   output_text: string;
   return_value: string;
   globals: Record<string, string>;
   step_count: number;
+  engine_state?: EngineRuntimeStateSnapshot;
 }
 
 export interface CompilationReport {
@@ -148,7 +185,7 @@ export interface ExampleProgram {
   id: string;
   filename: string;
   title: string;
-  category: 'Acceptance' | 'General Computing' | 'AI & Tensors' | 'Diagnostics';
+  category: 'AGI & Game Engine' | 'Acceptance' | 'General Computing' | 'AI & Tensors' | 'Diagnostics';
   description: string;
   expectedOutput: string;
   source: string;
@@ -156,7 +193,12 @@ export interface ExampleProgram {
 
 export interface AutomatedTestCaseResult {
   id: string;
-  suite: 'Lexer (Milestone 2)' | 'Parser & AST (Milestone 3)' | 'Static Type System (Milestone 5)' | 'Interpreter & Acceptance (Milestone 4)';
+  suite:
+    | 'Lexer (Milestone 2)'
+    | 'Parser & AST (Milestone 3)'
+    | 'Static Type System (Milestone 5)'
+    | 'Interpreter & Acceptance (Milestone 4)'
+    | 'Generation 1 AGI & Game Engine';
   name: string;
   passed: boolean;
   assertionSummary: string;

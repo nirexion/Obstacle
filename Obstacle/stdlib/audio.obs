@@ -1,0 +1,7 @@
+# OBSTACLE Standard Library — Generation 1 `audio` Module
+# Spatial 3D audio emitter nodes attached to Scene graphs
+
+module audio
+
+fn attach_audio_emitter(sc: Scene, cue_name: String, x: Float64, y: Float64, z: Float64) -> Void:
+    scene_add_node(sc, "AudioCue:" + cue_name, "SpatialAudioEmitter", x, y, z)

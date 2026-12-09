@@ -12,7 +12,10 @@ from compiler.parser.ast_nodes import (
     FnDecl,
     FieldDecl,
     TypeDecl,
+    EnginePropDecl,
+    EngineDecl,
     VarDecl,
+
     AssignStmt,
     IfBranch,
     IfStmt,
@@ -151,7 +154,111 @@ class Parser:
             return self._parse_fn_decl()
         if self._check(TokenType.TYPE, TokenType.STRUCT):
             return self._parse_type_decl()
+        if (
+            self._check(TokenType.IDENTIFIER)
+            and self._current().lexeme in ("world", "agent", "npc")
+            and self._peek().type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER)
+        ):
+            return self._parse_engine_decl()
         return self._parse_statement()
+
+    def _parse_engine_decl(self) -> EngineDecl:
+        kw_tok = self._advance()
+        decl_kind = kw_tok.lexeme
+        name_tok = self._expect_identifier_or_type(f"Expected {decl_kind} identifier after '{decl_kind}'")
+
+        properties: List[EnginePropDecl] = []
+        use_braces = True
+
+        if self._match(TokenType.LBRACE):
+            use_braces = True
+            while not self._check(TokenType.RBRACE, TokenType.EOF):
+                while self._check(TokenType.NEWLINE, TokenType.COMMA):
+                    self._advance()
+                if self._check(TokenType.RBRACE, TokenType.EOF):
+                    break
+                prop_tok = self._expect_identifier_or_type(
+                    f"Expected property name inside {decl_kind} '{name_tok.lexeme}'"
+                )
+                self._expect(TokenType.COLON, f"Expected ':' after property '{prop_tok.lexeme}'")
+                prop_val = self._parse_engine_property_value()
+                properties.append(
+                    EnginePropDecl(
+                        name=prop_tok.lexeme,
+                        value=prop_val,
+                        line=prop_tok.line,
+                        column=prop_tok.column,
+                    )
+                )
+                while self._check(TokenType.NEWLINE, TokenType.COMMA):
+                    self._advance()
+            self._expect(TokenType.RBRACE, f"Expected '}}' closing {decl_kind} '{name_tok.lexeme}'")
+            self._expect_statement_end(f"Expected newline after {decl_kind} declaration")
+        else:
+            use_braces = False
+            self._expect(TokenType.COLON, f"Expected '{{' or ':' after {decl_kind} '{name_tok.lexeme}'")
+            self._expect(TokenType.NEWLINE, f"Expected newline after {decl_kind} header")
+            self._skip_newlines()
+            self._expect(TokenType.INDENT, f"Expected indented properties inside {decl_kind} '{name_tok.lexeme}'")
+            self._skip_newlines()
+            while not self._check(TokenType.DEDENT, TokenType.EOF):
+                prop_tok = self._expect_identifier_or_type(
+                    f"Expected property name inside {decl_kind} '{name_tok.lexeme}'"
+                )
+                self._expect(TokenType.COLON, f"Expected ':' after property '{prop_tok.lexeme}'")
+                prop_val = self._parse_engine_property_value()
+                self._expect_statement_end(f"Expected newline after property '{prop_tok.lexeme}'")
+                properties.append(
+                    EnginePropDecl(
+                        name=prop_tok.lexeme,
+                        value=prop_val,
+                        line=prop_tok.line,
+                        column=prop_tok.column,
+                    )
+                )
+                self._skip_newlines()
+            self._expect(TokenType.DEDENT, f"Expected end of indented {decl_kind} block")
+
+        return EngineDecl(
+            line=kw_tok.line,
+            column=kw_tok.column,
+            decl_kind=decl_kind,
+            name=name_tok.lexeme,
+            properties=properties,
+            use_braces=use_braces,
+        )
+
+    def _parse_engine_property_value(self) -> ASTNode:
+        tok = self._current()
+        if self._match(TokenType.STRING_LITERAL):
+            return LiteralExpr(line=tok.line, column=tok.column, value=tok.literal, literal_type="String")
+        if self._match(TokenType.INT_LITERAL):
+            return LiteralExpr(line=tok.line, column=tok.column, value=tok.literal, literal_type="Int")
+        if self._match(TokenType.FLOAT_LITERAL):
+            return LiteralExpr(line=tok.line, column=tok.column, value=tok.literal, literal_type="Float64")
+        if self._match(TokenType.BOOL_LITERAL):
+            return LiteralExpr(line=tok.line, column=tok.column, value=tok.literal, literal_type="Bool")
+        if self._match(TokenType.LBRACKET):
+            elements: List[ASTNode] = []
+            while self._check(TokenType.NEWLINE):
+                self._advance()
+            if not self._check(TokenType.RBRACKET):
+                elements.append(self._parse_engine_property_value())
+                while self._match(TokenType.COMMA):
+                    while self._check(TokenType.NEWLINE):
+                        self._advance()
+                    if self._check(TokenType.RBRACKET):
+                        break
+                    elements.append(self._parse_engine_property_value())
+            while self._check(TokenType.NEWLINE):
+                self._advance()
+            self._expect(TokenType.RBRACKET, "Expected ']' closing property list")
+            return ListExpr(line=tok.line, column=tok.column, elements=elements)
+        if self._check(TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER):
+            id_tok = self._advance()
+            return LiteralExpr(line=id_tok.line, column=id_tok.column, value=id_tok.lexeme, literal_type="String")
+        return self._parse_expression()
+
 
     def _parse_import_decl(self) -> ImportDecl:
         imp_tok = self._expect(TokenType.IMPORT, "Expected 'import' keyword")

@@ -1,0 +1,8 @@
+# OBSTACLE Standard Library — Generation 1 `memory` Module
+module memory
+
+fn store_episodic(ag: Agent, key: String, content: String) -> Int:
+    return memory_store(ag, "episodic", key, content)
+
+fn store_semantic(ag: Agent, key: String, content: String) -> Int:
+    return memory_store(ag, "semantic", key, content)

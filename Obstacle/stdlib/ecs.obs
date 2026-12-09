@@ -1,0 +1,9 @@
+# OBSTACLE Standard Library — Generation 1 `ecs` (Entity-Component-System) Module
+# Provides high-locality entity spawning, component attachment, and spatial queries.
+
+module ecs
+
+fn spawn_dynamic_actor(w: World, actor_name: String, x: Float64, y: Float64, z: Float64, vx: Float64, vy: Float64, vz: Float64) -> Entity:
+    let ent: Entity = ecs_spawn(w, actor_name, x, y, z)
+    ecs_set_velocity(w, ent, vx, vy, vz)
+    return ent

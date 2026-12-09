@@ -54,6 +54,16 @@ export const TYPE_KEYWORDS = new Set<string>([
   'Optional',
   'Result',
   'Tensor',
+  'World',
+  'Agent',
+  'NPC',
+  'Vec2',
+  'Vec3',
+  'Quat',
+  'Mat4',
+  'Entity',
+  'Scene',
+  'Simulation',
 ]);
 
 export class ObstacleCompilerException extends Error {

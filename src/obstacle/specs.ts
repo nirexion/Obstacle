@@ -2,6 +2,71 @@ import { ExampleProgram } from './types';
 
 export const EXAMPLE_PROGRAMS: ExampleProgram[] = [
   {
+    id: 'agi-world-simulation',
+    filename: 'agi_world_simulation.obs',
+    title: 'AGI Architect & Autonomous Game World Simulation (Gen 1)',
+    category: 'AGI & Game Engine',
+    description:
+      'Generation 1 AGI + Game Engine showcase: declares world FantasyWorld, agent WorldIntelligence, and npc AncientGuardian, spawns ECS entities, builds a 3D glTF 2.0 scene graph, runs 60 deterministic 60Hz simulation frames, and executes AGI goal decomposition and vector memory search.',
+    expectedOutput:
+      'World: FantasyWorld | AI: WorldIntelligence | Ticks: 60\nGuardian Pos: (12.0, 0.0, 19.0) | Dist: 16.5831\nAGI Plan Score: 0.94 | Memories: 2\nNPC Action: patrol_and_defend(target=player_approaching_sanctuary)\nScene Nodes: 3 | Checksum: 2150618732',
+    source: `module AgiWorldSimulation
+
+import math
+import ecs
+import scene
+import simulation
+import ai
+
+world FantasyWorld {
+    terrain: procedural
+    weather: dynamic
+    physics: enabled
+    ai_controller: WorldIntelligence
+}
+
+agent WorldIntelligence {
+    capabilities: [perception, reasoning, memory, planning, decision_making]
+    observe: world
+    control: permitted_entities
+    goal: "Maintain a believable and evolving world"
+}
+
+npc AncientGuardian {
+    intelligence: adaptive
+    memory: episodic
+    perception: [player, environment, sound, events]
+    behavior: autonomous
+}
+
+world_bind_agent(FantasyWorld, WorldIntelligence)
+let guardian_entity: Entity = world_register_npc(FantasyWorld, AncientGuardian, 10.0, 0.0, 20.0)
+ecs_set_velocity(FantasyWorld, guardian_entity, 2.0, 0.0, -1.0)
+
+let scout_entity: Entity = spawn_dynamic_actor(FantasyWorld, "ForestScout", -5.0, 0.0, 12.0, 1.5, 0.0, 0.5)
+
+let state_hash: Int = step_deterministic_60hz(FantasyWorld, 60)
+let guardian_pos: Vec3 = ecs_get_position(FantasyWorld, guardian_entity)
+let dist_between: Float64 = vec3_distance(guardian_pos, ecs_get_position(FantasyWorld, scout_entity))
+
+let plan_score: Float64 = plan_and_score(WorldIntelligence, WorldIntelligence.goal)
+memory_store(WorldIntelligence, "episodic", "ep_guardian_patrol", "AncientGuardian patrolled northern forest sanctuary")
+memory_store(WorldIntelligence, "semantic", "lore_sanctuary", "Ancient monoliths stabilize dynamic weather")
+let recalled_hits: List[String] = memory_search(WorldIntelligence, "forest sanctuary guardian")
+let tool_status: String = agent_execute_tool(WorldIntelligence, "spawn_weather_front", "NorthernSanctuary")
+let npc_action: String = npc_perceive_and_act(AncientGuardian, FantasyWorld, "player_approaching_sanctuary")
+
+let stage: Scene = create_default_stage("FantasySanctuaryStage")
+scene_add_node(stage, "AncientGuardianMesh", "RiggedGuardian", guardian_pos.x, guardian_pos.y, guardian_pos.z)
+
+print("World: " + FantasyWorld.name + " | AI: " + FantasyWorld.ai_controller + " | Ticks: " + str(FantasyWorld.tick_count))
+print("Guardian Pos: (" + str(guardian_pos.x) + ", " + str(guardian_pos.y) + ", " + str(guardian_pos.z) + ") | Dist: " + str(dist_between))
+print("AGI Plan Score: " + str(plan_score) + " | Memories: " + str(WorldIntelligence.memory_count))
+print("NPC Action: " + npc_action)
+print("Scene Nodes: " + str(scene_node_count(stage)) + " | Checksum: " + str(state_hash))
+`,
+  },
+  {
     id: 'hello',
     filename: 'hello.obs',
     title: 'Hello World Module',

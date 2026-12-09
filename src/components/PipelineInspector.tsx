@@ -210,6 +210,236 @@ export const PipelineInspector: React.FC<PipelineInspectorProps> = ({
               </div>
             )}
 
+            {/* Generation 1 AGI & Game Engine Simulation Inspector */}
+            {report.execution?.engine_state && (() => {
+              const rawState = report.execution.engine_state as unknown as Record<string, unknown>;
+              const worldsList = (
+                Array.isArray(rawState.worlds)
+                  ? rawState.worlds
+                  : Object.values((rawState.worlds as Record<string, unknown>) || {})
+              ) as Array<Record<string, unknown>>;
+              const agentsList = (
+                Array.isArray(rawState.agents)
+                  ? rawState.agents
+                  : Object.values((rawState.agents as Record<string, unknown>) || {})
+              ) as Array<Record<string, unknown>>;
+              const npcsList = (
+                Array.isArray(rawState.npcs)
+                  ? rawState.npcs
+                  : Object.values((rawState.npcs as Record<string, unknown>) || {})
+              ) as Array<Record<string, unknown>>;
+
+              const firstWorld = worldsList[0] || {};
+              const simTicks = Number(
+                rawState.simulation_ticks ?? firstWorld.tick_count ?? 0
+              );
+              const simTimeSec = Number(
+                rawState.simulation_time_sec ?? firstWorld.sim_time ?? 0
+              );
+              const checksumDisplay = String(
+                rawState.deterministic_checksum ?? firstWorld.checksum ?? '0x00000000'
+              );
+
+              const rawEntities = Array.isArray(rawState.ecs_entities)
+                ? (rawState.ecs_entities as Array<Record<string, unknown>>)
+                : Array.isArray(firstWorld.entities)
+                ? (firstWorld.entities as Array<Record<string, unknown>>)
+                : [];
+
+              const entitiesList = rawEntities.map((ent, idx) => {
+                const pos = Array.isArray(ent.position)
+                  ? (ent.position as number[])
+                  : [Number(ent.x ?? 0), Number(ent.y ?? 0), Number(ent.z ?? 0)];
+                const vel = Array.isArray(ent.velocity)
+                  ? (ent.velocity as number[])
+                  : [Number(ent.vx ?? 0), Number(ent.vy ?? 0), Number(ent.vz ?? 0)];
+                return {
+                  id: Number(ent.id ?? idx + 1),
+                  name: String(ent.name ?? 'Entity'),
+                  tag: String(ent.tag ?? (Array.isArray(ent.components) ? ent.components.join(', ') : 'Actor')),
+                  position: pos,
+                  velocity: vel,
+                };
+              });
+
+              const rawAudit = Array.isArray(rawState.permission_audit_log)
+                ? (rawState.permission_audit_log as Array<Record<string, unknown>>)
+                : Array.isArray(rawState.audit_logs)
+                ? (rawState.audit_logs as Array<Record<string, unknown>>)
+                : [];
+
+              const auditList = rawAudit.map((entry) => ({
+                allowed:
+                  typeof entry.allowed === 'boolean'
+                    ? entry.allowed
+                    : String(entry.status ?? 'APPROVED') === 'APPROVED',
+                subject: String(entry.subject ?? entry.agent ?? 'engine'),
+                action: String(
+                  entry.target ? `${entry.action}(${entry.target})` : entry.action ?? 'op'
+                ),
+                reason: String(entry.reason ?? ''),
+              }));
+
+              return (
+                <div
+                  data-testid="agi-engine-inspector"
+                  className="border border-amber-500/30 bg-slate-950/75 rounded-lg p-4 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-amber-300">
+                        AGI & Game Engine Simulation Runtime (Generation 1)
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Deterministic Fixed-Step Physics · ECS World State · Sandboxed AGI Cognition
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+                      <span className="px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-slate-200">
+                        Ticks: {simTicks} ({simTimeSec.toFixed(2)}s)
+                      </span>
+                      <span className="px-2.5 py-1 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-300">
+                        FNV-1a: {checksumDisplay}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Worlds, Agents, and NPCs Grid */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    {/* Active Worlds */}
+                    <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1.5">
+                      <div className="text-slate-400 font-medium">
+                        Worlds ({worldsList.length})
+                      </div>
+                      {worldsList.map((w, idx) => (
+                        <div key={String(w.name ?? idx)} className="font-mono text-slate-200 space-y-0.5">
+                          <div className="text-amber-300 font-semibold">{String(w.name)}</div>
+                          <div className="text-slate-400">
+                            physics: <span className="text-slate-200">{String(w.physics ?? 'enabled')}</span> ·
+                            terrain: <span className="text-slate-200">{String(w.terrain ?? w.environment ?? 'procedural')}</span>
+                          </div>
+                          <div className="text-slate-400">
+                            weather: <span className="text-slate-200">{String(w.weather ?? w.lighting ?? 'dynamic')}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* AGI Agents */}
+                    <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1.5">
+                      <div className="text-slate-400 font-medium">
+                        AGI Agents ({agentsList.length})
+                      </div>
+                      {agentsList.map((ag, idx) => (
+                        <div key={String(ag.name ?? idx)} className="font-mono text-slate-200 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-emerald-300 font-semibold">{String(ag.name)}</span>
+                            <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/40 text-emerald-300">
+                              {String(ag.control ?? 'sandboxed_engine')}
+                            </span>
+                          </div>
+                          <div className="text-slate-400 truncate" title={String(ag.goal)}>
+                            goal: <span className="text-slate-200">{String(ag.goal)}</span>
+                          </div>
+                          <div className="text-slate-400">
+                            memories: <span className="text-slate-200">{String(ag.memory_count ?? 0)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Autonomous NPCs */}
+                    <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1.5">
+                      <div className="text-slate-400 font-medium">
+                        Autonomous NPCs ({npcsList.length})
+                      </div>
+                      {npcsList.map((npc, idx) => (
+                        <div key={String(npc.name ?? idx)} className="font-mono text-slate-200 space-y-0.5">
+                          <div className="text-sky-300 font-semibold">{String(npc.name)}</div>
+                          <div className="text-slate-400">
+                            mode: <span className="text-slate-200">{String(npc.behavior ?? npc.plan ?? 'autonomous')}</span> (
+                            {String(npc.state ?? npc.current_state ?? 'active')})
+                          </div>
+                          <div className="text-slate-300 truncate" title={String(npc.last_action ?? npc.last_decision ?? '')}>
+                            {String(npc.last_action ?? npc.last_decision ?? '')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* ECS Entities Table */}
+                  {entitiesList.length > 0 && (
+                    <div>
+                      <div className="text-xs font-medium text-slate-300 mb-2">
+                        ECS Spatial Entities ({entitiesList.length} active)
+                      </div>
+                      <div className="border border-slate-800 rounded overflow-hidden">
+                        <table className="w-full text-left border-collapse text-xs font-mono">
+                          <thead>
+                            <tr className="bg-slate-900/90 border-b border-slate-800 text-slate-400">
+                              <th className="py-1.5 px-3">ID</th>
+                              <th className="py-1.5 px-3">Entity Name</th>
+                              <th className="py-1.5 px-3">Components / Tag</th>
+                              <th className="py-1.5 px-3">Position (x, y, z)</th>
+                              <th className="py-1.5 px-3">Velocity (vx, vy, vz)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/70">
+                            {entitiesList.map((ent) => (
+                              <tr key={ent.id} className="hover:bg-slate-900/40">
+                                <td className="py-1.5 px-3 text-slate-400">#{ent.id}</td>
+                                <td className="py-1.5 px-3 text-amber-300 font-medium">{ent.name}</td>
+                                <td className="py-1.5 px-3 text-slate-300">{ent.tag}</td>
+                                <td className="py-1.5 px-3 text-emerald-300 tabular-nums">
+                                  ({ent.position.map((v) => Number(v).toFixed(1)).join(', ')})
+                                </td>
+                                <td className="py-1.5 px-3 text-slate-400 tabular-nums">
+                                  ({ent.velocity.map((v) => Number(v).toFixed(1)).join(', ')})
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Permission Boundary Audit Log */}
+                  {auditList.length > 0 && (
+                    <div>
+                      <div className="text-xs font-medium text-slate-300 mb-2">
+                        AGI Sandbox Permission Audit Log ({auditList.length} events)
+                      </div>
+                      <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                        {auditList.map((entry, idx) => (
+                          <div
+                            key={idx}
+                            className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono px-2.5 py-1.5 rounded bg-slate-900/80 border border-slate-800"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                  entry.allowed
+                                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-700/40'
+                                    : 'bg-red-950 text-red-300 border border-red-700/40'
+                                }`}
+                              >
+                                {entry.allowed ? 'ALLOWED' : 'BLOCKED'}
+                              </span>
+                              <span className="text-amber-300 shrink-0">{entry.subject}</span>
+                              <span className="text-slate-300 shrink-0">{entry.action}</span>
+                            </div>
+                            <span className="text-slate-400 text-[11px]">{entry.reason}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Global Environment Bindings Snapshot */}
             {report.execution && Object.keys(report.execution.globals).length > 0 && (
               <div>

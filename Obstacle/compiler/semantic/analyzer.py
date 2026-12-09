@@ -8,7 +8,9 @@ from compiler.parser.ast_nodes import (
     Program,
     FnDecl,
     TypeDecl,
+    EngineDecl,
     VarDecl,
+
     AssignStmt,
     IfStmt,
     ForStmt,
@@ -136,6 +138,63 @@ class SemanticAnalyzer:
             Symbol("sum", "builtin", "Float64", False, "builtin", 0, 0, ["Any"]),
             Symbol("min", "builtin", "Float64", False, "builtin", 0, 0, ["Any"]),
             Symbol("max", "builtin", "Float64", False, "builtin", 0, 0, ["Any"]),
+            # Generation 1 Math Library Built-ins
+            Symbol("vec2", "builtin", "Vec2", False, "builtin", 0, 0, ["Float64", "Float64"]),
+            Symbol("vec3", "builtin", "Vec3", False, "builtin", 0, 0, ["Float64", "Float64", "Float64"]),
+            Symbol("vec3_add", "builtin", "Vec3", False, "builtin", 0, 0, ["Vec3", "Vec3"]),
+            Symbol("vec3_sub", "builtin", "Vec3", False, "builtin", 0, 0, ["Vec3", "Vec3"]),
+            Symbol("vec3_scale", "builtin", "Vec3", False, "builtin", 0, 0, ["Vec3", "Float64"]),
+            Symbol("vec3_dot", "builtin", "Float64", False, "builtin", 0, 0, ["Vec3", "Vec3"]),
+            Symbol("vec3_cross", "builtin", "Vec3", False, "builtin", 0, 0, ["Vec3", "Vec3"]),
+            Symbol("vec3_length", "builtin", "Float64", False, "builtin", 0, 0, ["Vec3"]),
+            Symbol("vec3_distance", "builtin", "Float64", False, "builtin", 0, 0, ["Vec3", "Vec3"]),
+            Symbol("vec3_normalize", "builtin", "Vec3", False, "builtin", 0, 0, ["Vec3"]),
+            Symbol("quat_identity", "builtin", "Quat", False, "builtin", 0, 0, []),
+            Symbol("mat4_identity", "builtin", "Mat4", False, "builtin", 0, 0, []),
+            Symbol("lerp", "builtin", "Float64", False, "builtin", 0, 0, ["Float64", "Float64", "Float64"]),
+            Symbol("clamp", "builtin", "Float64", False, "builtin", 0, 0, ["Float64", "Float64", "Float64"]),
+            Symbol("deg_to_rad", "builtin", "Float64", False, "builtin", 0, 0, ["Float64"]),
+            Symbol("rad_to_deg", "builtin", "Float64", False, "builtin", 0, 0, ["Float64"]),
+            Symbol("sqrt", "builtin", "Float64", False, "builtin", 0, 0, ["Float64"]),
+            Symbol("sin", "builtin", "Float64", False, "builtin", 0, 0, ["Float64"]),
+            Symbol("cos", "builtin", "Float64", False, "builtin", 0, 0, ["Float64"]),
+            # Generation 1 ECS (Entity-Component-System) Built-ins
+            Symbol("ecs_spawn", "builtin", "Entity", False, "builtin", 0, 0, ["World", "String", "Float64", "Float64", "Float64"]),
+            Symbol("ecs_add_component", "builtin", "Entity", False, "builtin", 0, 0, ["World", "Entity", "String", "Any"]),
+            Symbol("ecs_set_velocity", "builtin", "Entity", False, "builtin", 0, 0, ["World", "Entity", "Float64", "Float64", "Float64"]),
+            Symbol("ecs_query_count", "builtin", "Int", False, "builtin", 0, 0, ["World", "String"]),
+            Symbol("ecs_get_position", "builtin", "Vec3", False, "builtin", 0, 0, ["World", "Entity"]),
+            # Generation 1 Scene Graph Built-ins
+            Symbol("scene_create", "builtin", "Scene", False, "builtin", 0, 0, ["String"]),
+            Symbol("scene_add_node", "builtin", "Int", False, "builtin", 0, 0, ["Scene", "String", "String", "Float64", "Float64", "Float64"]),
+            Symbol("scene_node_count", "builtin", "Int", False, "builtin", 0, 0, ["Scene"]),
+            Symbol("scene_export_gltf_summary", "builtin", "String", False, "builtin", 0, 0, ["Scene"]),
+            # Generation 1 Fixed-Step Deterministic Simulation Built-ins
+            Symbol("sim_step", "builtin", "Int", False, "builtin", 0, 0, ["World", "Float64"]),
+            Symbol("sim_run_frames", "builtin", "Int", False, "builtin", 0, 0, ["World", "Int", "Float64"]),
+            Symbol("sim_checksum", "builtin", "Int", False, "builtin", 0, 0, ["World"]),
+            # Generation 1 AGI System & World-Agent-NPC Integration Built-ins
+            Symbol("world_bind_agent", "builtin", "Bool", False, "builtin", 0, 0, ["World", "Agent"]),
+            Symbol("world_register_npc", "builtin", "Entity", False, "builtin", 0, 0, ["World", "NPC", "Float64", "Float64", "Float64"]),
+            Symbol("reason_decompose_goal", "builtin", "List[String]", False, "builtin", 0, 0, ["Agent", "String"]),
+            Symbol("reason_evaluate_plan", "builtin", "Float64", False, "builtin", 0, 0, ["Agent", "List[String]"]),
+            Symbol("reason_reflect", "builtin", "String", False, "builtin", 0, 0, ["Agent", "String"]),
+            Symbol("memory_store", "builtin", "Int", False, "builtin", 0, 0, ["Agent", "String", "String", "String"]),
+            Symbol("memory_recall", "builtin", "String", False, "builtin", 0, 0, ["Agent", "String"]),
+            Symbol("memory_search", "builtin", "List[String]", False, "builtin", 0, 0, ["Agent", "String"]),
+            Symbol("agent_execute_tool", "builtin", "String", False, "builtin", 0, 0, ["Agent", "String", "String"]),
+            Symbol("npc_perceive_and_act", "builtin", "String", False, "builtin", 0, 0, ["NPC", "World", "String"]),
+            Symbol("ai_generate_game_blueprint", "builtin", "String", False, "builtin", 0, 0, ["String"]),
+            # Built-in Engine Types
+            Symbol("Vec2", "builtin", "Vec2", False, "builtin", 0, 0, ["Float64", "Float64"], {"x": "Float64", "y": "Float64"}),
+            Symbol("Vec3", "builtin", "Vec3", False, "builtin", 0, 0, ["Float64", "Float64", "Float64"], {"x": "Float64", "y": "Float64", "z": "Float64"}),
+            Symbol("Quat", "builtin", "Quat", False, "builtin", 0, 0, [], {"x": "Float64", "y": "Float64", "z": "Float64", "w": "Float64"}),
+            Symbol("Mat4", "builtin", "Mat4", False, "builtin", 0, 0, [], {"rows": "Int", "cols": "Int"}),
+            Symbol("Entity", "builtin", "Entity", False, "builtin", 0, 0, [], {"id": "Int", "name": "String", "x": "Float64", "y": "Float64", "z": "Float64", "vx": "Float64", "vy": "Float64", "vz": "Float64"}),
+            Symbol("Scene", "builtin", "Scene", False, "builtin", 0, 0, [], {"name": "String", "node_count": "Int"}),
+            Symbol("World", "builtin", "World", False, "builtin", 0, 0, [], {"name": "String", "kind": "String", "terrain": "String", "weather": "String", "physics": "String", "ai_controller": "String", "tick_count": "Int", "sim_time": "Float64", "entity_count": "Int", "checksum": "Int", "status": "String"}),
+            Symbol("Agent", "builtin", "Agent", False, "builtin", 0, 0, [], {"name": "String", "kind": "String", "model": "String", "memory": "String", "goal": "String", "autonomy": "String", "observe": "String", "control": "String", "capabilities": "List[String]", "memory_count": "Int", "plan_steps": "Int", "audit_count": "Int", "status": "String"}),
+            Symbol("NPC", "builtin", "NPC", False, "builtin", 0, 0, [], {"name": "String", "kind": "String", "intelligence": "String", "memory": "String", "behavior": "String", "perception": "List[String]", "state": "String", "last_action": "String", "x": "Float64", "y": "Float64", "z": "Float64"}),
         ]
         for b in builtins:
             self.global_scope.define(b)
@@ -155,6 +214,8 @@ class SemanticAnalyzer:
     def _check_stmt(self, node: ASTNode) -> None:
         if isinstance(node, TypeDecl):
             self._check_type_decl(node)
+        elif isinstance(node, EngineDecl):
+            self._check_engine_decl(node)
         elif isinstance(node, FnDecl):
             self._check_fn_decl(node)
         elif isinstance(node, VarDecl):
@@ -171,6 +232,45 @@ class SemanticAnalyzer:
             self._check_return_stmt(node)
         elif isinstance(node, ExprStmt):
             self._infer_expr(node.expression)
+
+    def _check_engine_decl(self, node: EngineDecl) -> None:
+        if self.current_scope.resolve_local(node.name):
+            raise self._error(f"Duplicate {node.decl_kind} declaration '{node.name}'", node)
+
+        type_map = {"world": "World", "agent": "Agent", "npc": "NPC"}
+        static_type = type_map.get(node.decl_kind, "Any")
+        base_type_sym = self.global_scope.resolve(static_type)
+        field_map: Dict[str, str] = dict(base_type_sym.fields) if base_type_sym else {}
+
+        forbidden_unrestricted = {"unrestricted", "unrestricted_os", "root", "kernel", "bypass_sandbox"}
+
+        for prop in node.properties:
+            prop_type = self._infer_expr(prop.value)
+            field_map[prop.name] = normalize_type(prop_type)
+            if node.decl_kind == "agent" and prop.name in ("control", "autonomy"):
+                if isinstance(prop.value, LiteralExpr) and str(prop.value.value).lower() in forbidden_unrestricted:
+                    raise SemanticError(
+                        f"AGI Permission Boundary Violation: agent '{node.name}' cannot request '{prop.name}: {prop.value.value}'; "
+                        "allowed scopes are 'permitted_entities', 'supervised', 'sandboxed', or 'read_only'",
+                        line=prop.line,
+                        column=prop.column,
+                        source_line=self._source_line(prop.line),
+                        filename=self.filename,
+                    )
+
+        sym = Symbol(
+            name=node.name,
+            kind=node.decl_kind,
+            type_name=static_type,
+            mutable=True,
+            scope_name=self.current_scope.scope_name,
+            line=node.line,
+            column=node.column,
+            fields=field_map,
+        )
+        self.current_scope.define(sym)
+        self.recorded_symbols.append(sym)
+
 
     def _check_type_decl(self, node: TypeDecl) -> None:
         if self.current_scope.resolve_local(node.name):
@@ -513,9 +613,13 @@ class SemanticAnalyzer:
             return "Any"
 
         if isinstance(expr, MemberExpr):
+            if isinstance(expr.object_expr, IdentifierExpr):
+                inst_sym = self.current_scope.resolve(expr.object_expr.name)
+                if inst_sym and inst_sym.fields and expr.property_name in inst_sym.fields:
+                    return inst_sym.fields[expr.property_name]
             obj_type = self._infer_expr(expr.object_expr)
             type_sym = self.current_scope.resolve(obj_type)
-            if type_sym and type_sym.kind == "type":
+            if type_sym and (type_sym.kind == "type" or type_sym.fields):
                 if expr.property_name not in type_sym.fields:
                     raise self._error(
                         f"Type '{obj_type}' has no field named '{expr.property_name}'",
@@ -525,6 +629,7 @@ class SemanticAnalyzer:
             if obj_type == "Tensor" and expr.property_name in ("shape", "size", "ndim"):
                 return "List[Int]" if expr.property_name == "shape" else "Int"
             return "Any"
+
 
         if isinstance(expr, IndexExpr):
             obj_type = self._infer_expr(expr.object_expr)

@@ -141,7 +141,18 @@ TYPE_KEYWORDS = {
     "Optional",
     "Result",
     "Tensor",
+    "World",
+    "Agent",
+    "NPC",
+    "Vec2",
+    "Vec3",
+    "Quat",
+    "Mat4",
+    "Entity",
+    "Scene",
+    "Simulation",
 }
+
 
 
 @dataclass(frozen=True)

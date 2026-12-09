@@ -194,9 +194,16 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1">
                   <span>Source Extension: .obs</span>
                   <span aria-hidden="true">·</span>
-                  <span>Execution Engine: {report.engine === 'python-native' ? 'Python 3.11 Native OBIR VM' : 'Isomorphic OBIR VM'}</span>
+                  <span>
+                    Execution Engine:{' '}
+                    {typeof report.engine === 'string' && report.engine.includes('Native Rust')
+                      ? report.engine
+                      : report.engine === 'python-native'
+                      ? 'Python 3.11 Reference OBIR VM'
+                      : 'Isomorphic OBIR VM'}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span>58/58 Python Unit Tests & 17/17 CLI Checks Passing</span>
+                  <span>Zero-Python Native Foundation: Rust 1.75 + C++20 CMake (ABI v1.0.0)</span>
                 </div>
               </div>
 

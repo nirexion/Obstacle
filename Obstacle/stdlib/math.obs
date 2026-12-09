@@ -1,0 +1,11 @@
+# OBSTACLE Standard Library — Generation 1 `math` Module
+# Provides 2D/3D vector algebra, quaternion/matrix identities, and scalar interpolation.
+
+module math
+
+let PI: Float64 = 3.141592653589793
+let TAU: Float64 = 6.283185307179586
+let FIXED_DT_60HZ: Float64 = 0.016667
+
+fn vec3_manhattan(v: Vec3) -> Float64:
+    return abs(v.x) + abs(v.y) + abs(v.z)
