@@ -7,12 +7,35 @@ use crate::diagnostics::{json_escape, CompilerDiagnostic, DiagnosticPhase};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnershipState {
+    Owned,
+    Moved,
+    Released,
+    BorrowedImm(usize),
+    BorrowedMut,
+}
+
+impl OwnershipState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OwnershipState::Owned => "owned",
+            OwnershipState::Moved => "moved",
+            OwnershipState::Released => "released",
+            OwnershipState::BorrowedImm(_) => "borrowed",
+            OwnershipState::BorrowedMut => "borrowed_change",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SymbolInfo {
     pub name: String,
     pub kind: String,
     pub obs_type: String,
     pub mutable: bool,
+    pub is_const: bool,
+    pub ownership_state: OwnershipState,
     pub scope: String,
     pub line: usize,
     pub column: usize,
@@ -34,11 +57,13 @@ impl SymbolInfo {
             .map(|(k, v)| format!("\"{}\":\"{}\"", json_escape(k), json_escape(v)))
             .collect();
         format!(
-            "{{\"name\":\"{}\",\"kind\":\"{}\",\"type\":\"{}\",\"mutable\":{},\"scope\":\"{}\",\"line\":{},\"column\":{},\"param_types\":[{}],\"fields\":{{{}}}}}",
+            "{{\"name\":\"{}\",\"kind\":\"{}\",\"type\":\"{}\",\"mutable\":{},\"is_const\":{},\"ownership\":\"{}\",\"scope\":\"{}\",\"line\":{},\"column\":{},\"param_types\":[{}],\"fields\":{{{}}}}}",
             json_escape(&self.name),
             json_escape(&self.kind),
             json_escape(&self.obs_type),
             if self.mutable { "true" } else { "false" },
+            if self.is_const { "true" } else { "false" },
+            self.ownership_state.as_str(),
             json_escape(&self.scope),
             self.line,
             self.column,
@@ -60,6 +85,7 @@ pub struct SemanticAnalyzer {
     scopes: Vec<Scope>,
     pub recorded_symbols: Vec<SymbolInfo>,
     current_fn_return: Option<String>,
+    active_generic_params: Vec<String>,
     loaded_modules: Vec<String>,
 }
 
@@ -77,6 +103,7 @@ impl SemanticAnalyzer {
             }],
             recorded_symbols: Vec::new(),
             current_fn_return: None,
+            active_generic_params: Vec::new(),
             loaded_modules: Vec::new(),
         };
         analyzer.register_builtins();
@@ -85,6 +112,8 @@ impl SemanticAnalyzer {
 
     fn register_builtins(&mut self) {
         let builtins: Vec<(&str, &str, Vec<&str>)> = vec![
+            // Primary v1.0 and v0.1 I/O & Core Builtins
+            ("show", "Unit", vec!["Any"]),
             ("print", "Void", vec!["Any"]),
             ("range", "List[Int]", vec!["Int"]),
             ("len", "Int", vec!["Any"]),
@@ -102,9 +131,19 @@ impl SemanticAnalyzer {
             ("min", "Float64", vec!["Any"]),
             ("max", "Float64", vec!["Any"]),
             ("tensor", "Tensor", vec!["Any"]),
+            ("Tensor", "Tensor", vec!["Any"]),
+            ("Vector", "Vec3", vec!["Float64", "Float64", "Float64"]),
+            ("Some", "Option", vec!["Any"]),
+            ("None", "Option", vec![]),
+            ("Ok", "Result", vec!["Any"]),
+            ("Err", "Result", vec!["Any"]),
             ("zeros", "Tensor", vec!["Int"]),
             ("ones", "Tensor", vec!["Int"]),
-            // Generation 1 3D Math, ECS, Scene, Simulation & AGI Builtins
+            // AI/AGI & Neural Builtins
+            ("research", "Text", vec!["Text"]),
+            ("infer", "Tensor", vec!["Any", "Any"]),
+            ("train", "Float64", vec!["Any", "Int"]),
+            // 3D Math, ECS, Scene, Simulation & AGI Builtins
             ("vec2", "Vec2", vec!["Float64", "Float64"]),
             ("vec3", "Vec3", vec!["Float64", "Float64", "Float64"]),
             ("vec3_add", "Vec3", vec!["Vec3", "Vec3"]),
@@ -152,6 +191,8 @@ impl SemanticAnalyzer {
                 kind: "builtin".to_string(),
                 obs_type: ret.to_string(),
                 mutable: false,
+                is_const: true,
+                ownership_state: OwnershipState::Owned,
                 scope: "global".to_string(),
                 line: 0,
                 column: 0,
@@ -175,10 +216,16 @@ impl SemanticAnalyzer {
                 kind: "struct".to_string(),
                 obs_type: "Vec3".to_string(),
                 mutable: false,
+                is_const: true,
+                ownership_state: OwnershipState::Owned,
                 scope: "global".to_string(),
                 line: 0,
                 column: 0,
-                param_types: vec!["Float64".to_string(), "Float64".to_string(), "Float64".to_string()],
+                param_types: vec![
+                    "Float64".to_string(),
+                    "Float64".to_string(),
+                    "Float64".to_string(),
+                ],
                 fields: vec3_fields,
                 field_order: vec!["x".to_string(), "y".to_string(), "z".to_string()],
             },
@@ -232,21 +279,110 @@ impl SemanticAnalyzer {
         None
     }
 
-    fn types_compatible(expected: &str, actual: &str) -> bool {
+    fn resolve_mut(&mut self, name: &str) -> Option<&mut SymbolInfo> {
+        for sc in self.scopes.iter_mut().rev() {
+            if let Some(s) = sc.symbols.get_mut(name) {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    pub fn is_int_type(t: &str) -> bool {
+        matches!(
+            t,
+            "Int"
+                | "Int8"
+                | "Int16"
+                | "Int32"
+                | "Int64"
+                | "UInt8"
+                | "UInt16"
+                | "UInt32"
+                | "UInt64"
+                | "Byte"
+        )
+    }
+
+    pub fn is_float_type(t: &str) -> bool {
+        matches!(t, "Float" | "Float32" | "Float64")
+    }
+
+    pub fn is_numeric_type(t: &str) -> bool {
+        Self::is_int_type(t) || Self::is_float_type(t)
+    }
+
+    pub fn is_text_type(t: &str) -> bool {
+        matches!(t, "Text" | "String")
+    }
+
+    pub fn is_unit_type(t: &str) -> bool {
+        matches!(t, "Unit" | "Void")
+    }
+
+    fn types_compatible(&self, expected: &str, actual: &str) -> bool {
         if expected == actual || expected == "Any" || actual == "Any" {
             return true;
         }
-        if expected == "Float64" && actual == "Int" {
+        if self.active_generic_params.iter().any(|g| g == expected || g == actual) {
             return true;
         }
-        if expected.starts_with("List[") && actual == "List[Any]" {
+        if Self::is_int_type(expected) && Self::is_int_type(actual) {
+            return true;
+        }
+        if Self::is_float_type(expected) && (Self::is_float_type(actual) || Self::is_int_type(actual))
+        {
+            return true;
+        }
+        if Self::is_text_type(expected) && Self::is_text_type(actual) {
+            return true;
+        }
+        if Self::is_unit_type(expected) && Self::is_unit_type(actual) {
+            return true;
+        }
+        if (expected.starts_with("Vector<") || expected == "Vec3")
+            && (actual == "Vec3" || actual.starts_with("Vector<"))
+        {
+            return true;
+        }
+        if (expected.starts_with("Tensor") || expected == "Tensor")
+            && (actual.starts_with("Tensor") || actual == "Tensor")
+        {
+            return true;
+        }
+        if (expected.starts_with("Array") || expected.starts_with("List") || expected.starts_with("Vector"))
+            && (actual.starts_with("List[") || actual.starts_with("Array"))
+        {
+            return true;
+        }
+        if expected.starts_with("Option") && actual.starts_with("Option") {
+            return true;
+        }
+        if expected.starts_with("Result") && actual.starts_with("Result") {
+            return true;
+        }
+        if expected.starts_with("Pointer") && actual.starts_with("Pointer") {
             return true;
         }
         false
     }
 
+    fn is_compile_time_const(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Literal { .. } => true,
+            Expr::Unary { operand, .. } => self.is_compile_time_const(operand),
+            Expr::Binary { left, right, .. } => {
+                self.is_compile_time_const(left) && self.is_compile_time_const(right)
+            }
+            Expr::Identifier { name, .. } => self
+                .resolve(name)
+                .map(|s| s.is_const)
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
     pub fn analyze_and_inline_imports(&mut self, program: &mut Program) -> Result<(), CompilerDiagnostic> {
-        // First inline multi-file imports if they resolve to local .obs files
         let mut expanded_stmts = Vec::new();
         for stmt in program.statements.drain(..) {
             if let Stmt::ImportDecl {
@@ -287,13 +423,36 @@ impl SemanticAnalyzer {
             candidate_paths.push(base.join(&rel));
         }
 
-        // Standard library modules are already registered as builtins, so only inline local user modules
+        // All 22 official OBSTACLE v1.0 standard library modules + Generation 1 domain modules
         let stdlib_names = [
-            "core", "math", "collections", "io", "network", "ecs", "scene", "simulation",
-            "graphics", "physics", "audio", "animation", "ai", "neural", "agents", "memory",
-            "reasoning", "multimodal", "game",
+            "core",
+            "math",
+            "collections",
+            "text",
+            "io",
+            "filesystem",
+            "network",
+            "time",
+            "concurrency",
+            "system",
+            "process",
+            "graphics",
+            "physics",
+            "audio",
+            "animation",
+            "scene",
+            "game",
+            "ai",
+            "agents",
+            "neural",
+            "multimodal",
+            "memory",
+            "ecs",
+            "simulation",
+            "reasoning",
         ];
-        if stdlib_names.contains(&module_path) {
+        let root_mod = module_path.split('.').next().unwrap_or(module_path);
+        if stdlib_names.contains(&root_mod) {
             self.loaded_modules.push(module_path.to_string());
             return Ok(None);
         }
@@ -302,7 +461,11 @@ impl SemanticAnalyzer {
             if cand.exists() {
                 self.loaded_modules.push(module_path.to_string());
                 let src = fs::read_to_string(cand).map_err(|e| {
-                    self.error(line, column, format!("Failed to read module '{}': {}", module_path, e))
+                    self.error(
+                        line,
+                        column,
+                        format!("Failed to read module '{}': {}", module_path, e),
+                    )
                 })?;
                 let fname = cand
                     .file_name()
@@ -317,27 +480,88 @@ impl SemanticAnalyzer {
         Err(self.error(
             line,
             column,
-            format!("Module '{}' not found in project or standard library", module_path),
+            format!(
+                "Module '{}' not found in project or standard library",
+                module_path
+            ),
         ))
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) -> Result<(), CompilerDiagnostic> {
         match stmt {
-            Stmt::ImportDecl { .. } => Ok(()),
+            Stmt::ImportDecl { .. } | Stmt::BreakStmt { .. } | Stmt::ContinueStmt { .. } => Ok(()),
 
             Stmt::VarDecl {
+                decl_keyword,
                 name,
                 mutable,
+                is_const,
                 type_annotation,
                 initializer,
                 line,
                 column,
             } => {
+                // If `change <ident> = <expr>` without a `: Type` annotation refers to an ALREADY declared variable,
+                // validate it as a checked mutation of that existing variable!
+                if decl_keyword == "change" && type_annotation.is_none() {
+                    if let Some(existing) = self.resolve(name).cloned() {
+                        if existing.kind == "variable" || existing.kind == "parameter" {
+                            if existing.ownership_state == OwnershipState::Moved {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!("Cannot mutate moved variable '{}'", name),
+                                ));
+                            }
+                            if existing.ownership_state == OwnershipState::Released {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!("Cannot mutate released resource '{}'", name),
+                                ));
+                            }
+                            if !existing.mutable {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!(
+                                        "Cannot mutate immutable variable '{}' (declared with 'store' or 'seal'; declare with 'change' instead)",
+                                        name
+                                    ),
+                                ));
+                            }
+                            let actual_type = self.infer_expr(initializer)?;
+                            if !self.types_compatible(&existing.obs_type, &actual_type) {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!(
+                                        "Type mismatch mutating '{}': expected '{}', got '{}'",
+                                        name, existing.obs_type, actual_type
+                                    ),
+                                ));
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
+
+                if *is_const && !self.is_compile_time_const(initializer) {
+                    return Err(self.error(
+                        *line,
+                        *column,
+                        format!(
+                            "Constant '{}' declared with 'seal' requires a compile-time constant initializer",
+                            name
+                        ),
+                    ));
+                }
+
                 let actual_type = self.infer_expr(initializer)?;
                 let declared_type = match type_annotation {
                     Some(ta) => {
                         let dt = ta.display_name();
-                        if !Self::types_compatible(&dt, &actual_type) {
+                        if !self.types_compatible(&dt, &actual_type) {
                             return Err(self.error(
                                 *line,
                                 *column,
@@ -349,14 +573,26 @@ impl SemanticAnalyzer {
                         }
                         dt
                     }
-                    None => actual_type,
+                    None => {
+                        if actual_type == "Int64" && (decl_keyword == "let" || decl_keyword == "mut") {
+                            "Int".to_string()
+                        } else {
+                            actual_type
+                        }
+                    }
                 };
                 let scope_name = self.scopes.last().unwrap().name.clone();
                 self.define_symbol(SymbolInfo {
                     name: name.clone(),
-                    kind: "variable".to_string(),
+                    kind: if *is_const {
+                        "constant".to_string()
+                    } else {
+                        "variable".to_string()
+                    },
                     obs_type: declared_type,
                     mutable: *mutable,
+                    is_const: *is_const,
+                    ownership_state: OwnershipState::Owned,
                     scope: scope_name,
                     line: *line,
                     column: *column,
@@ -373,24 +609,43 @@ impl SemanticAnalyzer {
                 value,
                 line,
                 column,
+                ..
             } => {
                 let rhs_type = self.infer_expr(value)?;
                 match target {
                     Expr::Identifier { name, .. } => {
                         let sym = self.resolve(name).cloned().ok_or_else(|| {
-                            self.error(*line, *column, format!("Undefined variable '{}' in assignment", name))
+                            self.error(
+                                *line,
+                                *column,
+                                format!("Undefined variable '{}' in assignment", name),
+                            )
                         })?;
+                        if sym.ownership_state == OwnershipState::Moved {
+                            return Err(self.error(
+                                *line,
+                                *column,
+                                format!("Cannot assign to moved variable '{}'", name),
+                            ));
+                        }
+                        if sym.ownership_state == OwnershipState::Released {
+                            return Err(self.error(
+                                *line,
+                                *column,
+                                format!("Cannot assign to released resource '{}'", name),
+                            ));
+                        }
                         if !sym.mutable {
                             return Err(self.error(
                                 *line,
                                 *column,
                                 format!(
-                                    "Cannot reassign immutable variable '{}' (declared with 'let'; use 'mut' instead)",
+                                    "Cannot reassign immutable variable '{}' (declared with 'let'/'store'/'seal'; use 'change' or 'mut' instead)",
                                     name
                                 ),
                             ));
                         }
-                        if !Self::types_compatible(&sym.obs_type, &rhs_type) && op == "=" {
+                        if !self.types_compatible(&sym.obs_type, &rhs_type) && op == "=" {
                             return Err(self.error(
                                 *line,
                                 *column,
@@ -422,22 +677,67 @@ impl SemanticAnalyzer {
                         return Err(self.error(
                             b.line,
                             b.column,
-                            format!("Condition in 'if'/'elif' must evaluate to 'Bool', got '{}'", ctype),
+                            format!(
+                                "Condition in 'when'/'if' must evaluate to 'Bool', got '{}'",
+                                ctype
+                            ),
                         ));
                     }
-                    self.push_scope("if");
+                    self.push_scope("when");
                     for s in &b.body {
                         self.check_stmt(s)?;
                     }
                     self.pop_scope();
                 }
                 if let Some(eb) = else_body {
-                    self.push_scope("else");
+                    self.push_scope("otherwise");
                     for s in eb {
                         self.check_stmt(s)?;
                     }
                     self.pop_scope();
                 }
+                Ok(())
+            }
+
+            Stmt::MatchStmt {
+                subject,
+                arms,
+                line,
+                column,
+            } => {
+                let subj_type = self.infer_expr(subject)?;
+                if arms.is_empty() {
+                    return Err(self.error(*line, *column, "Match statement must have at least one arm"));
+                }
+                for arm in arms {
+                    if let Some(ref pat) = arm.pattern {
+                        let pat_type = self.infer_expr(pat)?;
+                        if !self.types_compatible(&subj_type, &pat_type) {
+                            return Err(self.error(
+                                arm.line,
+                                arm.column,
+                                format!(
+                                    "Match pattern type '{}' is incompatible with subject type '{}'",
+                                    pat_type, subj_type
+                                ),
+                            ));
+                        }
+                    }
+                    self.push_scope("match_arm");
+                    for s in &arm.body {
+                        self.check_stmt(s)?;
+                    }
+                    self.pop_scope();
+                }
+                Ok(())
+            }
+
+            Stmt::LoopStmt { body, .. } => {
+                self.push_scope("loop");
+                for s in body {
+                    self.check_stmt(s)?;
+                }
+                self.pop_scope();
                 Ok(())
             }
 
@@ -451,7 +751,11 @@ impl SemanticAnalyzer {
                 let it_type = self.infer_expr(iterable)?;
                 let elem_type = if it_type.starts_with("List[") && it_type.ends_with(']') {
                     it_type[5..it_type.len() - 1].to_string()
-                } else if it_type == "Tensor" {
+                } else if it_type == "Range" {
+                    "Int64".to_string()
+                } else if it_type.starts_with("Array<") || it_type.starts_with("Vector<") {
+                    "Float64".to_string()
+                } else if it_type.starts_with("Tensor") {
                     "Float64".to_string()
                 } else if it_type == "Any" {
                     "Any".to_string()
@@ -459,7 +763,10 @@ impl SemanticAnalyzer {
                     return Err(self.error(
                         *line,
                         *column,
-                        format!("Expression of type '{}' is not iterable in 'for' loop", it_type),
+                        format!(
+                            "Expression of type '{}' is not iterable in 'for' loop",
+                            it_type
+                        ),
                     ));
                 };
                 self.push_scope("for");
@@ -469,6 +776,8 @@ impl SemanticAnalyzer {
                     kind: "variable".to_string(),
                     obs_type: elem_type,
                     mutable: false,
+                    is_const: false,
+                    ownership_state: OwnershipState::Owned,
                     scope: scope_name,
                     line: *line,
                     column: *column,
@@ -494,7 +803,10 @@ impl SemanticAnalyzer {
                     return Err(self.error(
                         *line,
                         *column,
-                        format!("Condition in 'while' loop must evaluate to 'Bool', got '{}'", ctype),
+                        format!(
+                            "Condition in 'while' loop must evaluate to 'Bool', got '{}'",
+                            ctype
+                        ),
                     ));
                 }
                 self.push_scope("while");
@@ -507,23 +819,30 @@ impl SemanticAnalyzer {
 
             Stmt::FnDecl {
                 name,
+                generic_params,
                 params,
                 return_type,
                 body,
                 line,
                 column,
+                ..
             } => {
                 let ret_str = return_type
                     .as_ref()
                     .map(|t| t.display_name())
-                    .unwrap_or_else(|| "Void".to_string());
-                let p_types: Vec<String> = params.iter().map(|p| p.type_annotation.display_name()).collect();
+                    .unwrap_or_else(|| "Unit".to_string());
+                let p_types: Vec<String> = params
+                    .iter()
+                    .map(|p| p.type_annotation.display_name())
+                    .collect();
                 let scope_name = self.scopes.last().unwrap().name.clone();
                 self.define_symbol(SymbolInfo {
                     name: name.clone(),
                     kind: "function".to_string(),
                     obs_type: ret_str.clone(),
                     mutable: false,
+                    is_const: false,
+                    ownership_state: OwnershipState::Owned,
                     scope: scope_name,
                     line: *line,
                     column: *column,
@@ -532,7 +851,8 @@ impl SemanticAnalyzer {
                     field_order: Vec::new(),
                 });
 
-                self.push_scope(format!("fn:{}", name));
+                self.push_scope(format!("action:{}", name));
+                let prev_generics = std::mem::replace(&mut self.active_generic_params, generic_params.clone());
                 let fn_scope = self.scopes.last().unwrap().name.clone();
                 for p in params {
                     self.define_symbol(SymbolInfo {
@@ -540,6 +860,8 @@ impl SemanticAnalyzer {
                         kind: "parameter".to_string(),
                         obs_type: p.type_annotation.display_name(),
                         mutable: false,
+                        is_const: false,
+                        ownership_state: OwnershipState::Owned,
                         scope: fn_scope.clone(),
                         line: p.line,
                         column: p.column,
@@ -554,6 +876,7 @@ impl SemanticAnalyzer {
                     self.check_stmt(s)?;
                 }
                 self.current_fn_return = prev_ret;
+                self.active_generic_params = prev_generics;
                 self.pop_scope();
                 Ok(())
             }
@@ -566,24 +889,30 @@ impl SemanticAnalyzer {
                 let expected = self
                     .current_fn_return
                     .clone()
-                    .unwrap_or_else(|| "Void".to_string());
+                    .unwrap_or_else(|| "Unit".to_string());
                 match value {
                     Some(v) => {
                         let actual = self.infer_expr(v)?;
-                        if !Self::types_compatible(&expected, &actual) {
+                        if !self.types_compatible(&expected, &actual) {
                             return Err(self.error(
                                 *line,
                                 *column,
-                                format!("Return type mismatch: expected '{}', got '{}'", expected, actual),
+                                format!(
+                                    "Return type mismatch: expected '{}', got '{}'",
+                                    expected, actual
+                                ),
                             ));
                         }
                     }
                     None => {
-                        if expected != "Void" && expected != "Any" {
+                        if !Self::is_unit_type(&expected) && expected != "Any" {
                             return Err(self.error(
                                 *line,
                                 *column,
-                                format!("Function expects return value of type '{}', got empty return", expected),
+                                format!(
+                                    "Action expects return value of type '{}', got empty return",
+                                    expected
+                                ),
                             ));
                         }
                     }
@@ -591,12 +920,144 @@ impl SemanticAnalyzer {
                 Ok(())
             }
 
+            Stmt::AttemptStmt {
+                try_body,
+                error_ident,
+                rescue_body,
+                ensure_body,
+                line,
+                column,
+            } => {
+                self.push_scope("attempt");
+                for s in try_body {
+                    self.check_stmt(s)?;
+                }
+                self.pop_scope();
+
+                self.push_scope("rescue");
+                if let Some(ref err_name) = error_ident {
+                    let mut err_fields = HashMap::new();
+                    err_fields.insert("message".to_string(), "Text".to_string());
+                    err_fields.insert("code".to_string(), "Int32".to_string());
+                    self.define_symbol(SymbolInfo {
+                        name: err_name.clone(),
+                        kind: "variable".to_string(),
+                        obs_type: "Error".to_string(),
+                        mutable: false,
+                        is_const: false,
+                        ownership_state: OwnershipState::Owned,
+                        scope: "rescue".to_string(),
+                        line: *line,
+                        column: *column,
+                        param_types: Vec::new(),
+                        fields: err_fields,
+                        field_order: vec!["message".to_string(), "code".to_string()],
+                    });
+                }
+                for s in rescue_body {
+                    self.check_stmt(s)?;
+                }
+                self.pop_scope();
+
+                if let Some(eb) = ensure_body {
+                    self.push_scope("ensure");
+                    for s in eb {
+                        self.check_stmt(s)?;
+                    }
+                    self.pop_scope();
+                }
+                Ok(())
+            }
+
+            Stmt::RaiseStmt { error_expr, .. } => {
+                let _ = self.infer_expr(error_expr)?;
+                Ok(())
+            }
+
+            Stmt::ReleaseStmt {
+                target_name,
+                line,
+                column,
+            } => {
+                let state = match self.resolve(target_name) {
+                    Some(s) => s.ownership_state.clone(),
+                    None => {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!("Undefined resource '{}' in 'release' statement", target_name),
+                        ))
+                    }
+                };
+                match state {
+                    OwnershipState::Moved => {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!(
+                                "Cannot release '{}': ownership was already moved with 'own'",
+                                target_name
+                            ),
+                        ));
+                    }
+                    OwnershipState::Released => {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!(
+                                "Double release rejected: resource '{}' was already released",
+                                target_name
+                            ),
+                        ));
+                    }
+                    OwnershipState::BorrowedImm(n) if n > 0 => {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!(
+                                "Cannot release '{}' while active immutable borrows exist",
+                                target_name
+                            ),
+                        ));
+                    }
+                    OwnershipState::BorrowedMut => {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!(
+                                "Cannot release '{}' while an active mutable borrow exists",
+                                target_name
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
+                if let Some(sym) = self.resolve_mut(target_name) {
+                    sym.ownership_state = OwnershipState::Released;
+                }
+                Ok(())
+            }
+
+            Stmt::BlockStmt {
+                block_kind, body, ..
+            } => {
+                self.push_scope(block_kind.clone());
+                for s in body {
+                    self.check_stmt(s)?;
+                }
+                self.pop_scope();
+                Ok(())
+            }
+
             Stmt::TypeDecl {
                 decl_kind,
                 name,
+                generic_params,
                 fields,
+                methods,
                 line,
                 column,
+                ..
             } => {
                 let mut field_map = HashMap::new();
                 let mut field_order = Vec::new();
@@ -608,18 +1069,28 @@ impl SemanticAnalyzer {
                     param_types.push(ft);
                 }
                 let scope_name = self.scopes.last().unwrap().name.clone();
-                self.define_symbol(SymbolInfo {
-                    name: name.clone(),
-                    kind: decl_kind.clone(),
-                    obs_type: name.clone(),
-                    mutable: false,
-                    scope: scope_name,
-                    line: *line,
-                    column: *column,
-                    param_types,
-                    fields: field_map,
-                    field_order,
-                });
+                if decl_kind != "implement" {
+                    self.define_symbol(SymbolInfo {
+                        name: name.clone(),
+                        kind: decl_kind.clone(),
+                        obs_type: name.clone(),
+                        mutable: false,
+                        is_const: true,
+                        ownership_state: OwnershipState::Owned,
+                        scope: scope_name,
+                        line: *line,
+                        column: *column,
+                        param_types,
+                        fields: field_map,
+                        field_order,
+                    });
+                }
+                let prev_generics =
+                    std::mem::replace(&mut self.active_generic_params, generic_params.clone());
+                for m in methods {
+                    self.check_stmt(m)?;
+                }
+                self.active_generic_params = prev_generics;
                 Ok(())
             }
 
@@ -633,34 +1104,51 @@ impl SemanticAnalyzer {
                 let obs_type = match decl_kind.as_str() {
                     "world" => "World",
                     "agent" => "Agent",
+                    "network" => "Network",
+                    "model" => "Model",
+                    "entity" => "Entity",
+                    "scene" => "Scene",
+                    "system" => "System",
                     "npc" => "NPC",
                     _ => "Any",
                 };
                 let mut field_map = HashMap::new();
-                field_map.insert("name".to_string(), "String".to_string());
+                field_map.insert("name".to_string(), "Text".to_string());
                 if decl_kind == "world" {
                     field_map.insert("tick_count".to_string(), "Int".to_string());
                     field_map.insert("entity_count".to_string(), "Int".to_string());
-                    field_map.insert("ai_controller".to_string(), "String".to_string());
-                    field_map.insert("physics".to_string(), "String".to_string());
-                    field_map.insert("weather".to_string(), "String".to_string());
-                    field_map.insert("terrain".to_string(), "String".to_string());
+                    field_map.insert("ai_controller".to_string(), "Text".to_string());
+                    field_map.insert("physics".to_string(), "Text".to_string());
+                    field_map.insert("weather".to_string(), "Text".to_string());
+                    field_map.insert("terrain".to_string(), "Text".to_string());
+                    field_map.insert("scene".to_string(), "Text".to_string());
                 } else if decl_kind == "agent" {
-                    field_map.insert("goal".to_string(), "String".to_string());
-                    field_map.insert("control".to_string(), "String".to_string());
+                    field_map.insert("goal".to_string(), "Text".to_string());
+                    field_map.insert("control".to_string(), "Text".to_string());
+                    field_map.insert("autonomy".to_string(), "Text".to_string());
                     field_map.insert("memory_count".to_string(), "Int".to_string());
+                } else if decl_kind == "network" {
+                    field_map.insert("architecture".to_string(), "Text".to_string());
+                    field_map.insert("optimizer".to_string(), "Text".to_string());
+                    field_map.insert("epochs".to_string(), "Int".to_string());
+                } else if decl_kind == "entity" {
+                    field_map.insert("id".to_string(), "Int".to_string());
+                    field_map.insert("tag".to_string(), "Text".to_string());
                 } else if decl_kind == "npc" {
-                    field_map.insert("behavior".to_string(), "String".to_string());
-                    field_map.insert("state".to_string(), "String".to_string());
-                    field_map.insert("last_action".to_string(), "String".to_string());
+                    field_map.insert("behavior".to_string(), "Text".to_string());
+                    field_map.insert("state".to_string(), "Text".to_string());
+                    field_map.insert("last_action".to_string(), "Text".to_string());
                 }
 
                 for prop in properties {
-                    if decl_kind == "agent" && prop.key == "control" {
+                    if decl_kind == "agent" && (prop.key == "control" || prop.key == "autonomy") {
                         if let Expr::Identifier { name: ref cname, .. } = prop.value {
                             if matches!(
                                 cname.as_str(),
-                                "unrestricted_os" | "root_shell" | "host_filesystem" | "kernel_access"
+                                "unrestricted_os"
+                                    | "root_shell"
+                                    | "host_filesystem"
+                                    | "kernel_access"
                             ) {
                                 return Err(self.error(
                                     prop.line,
@@ -673,7 +1161,9 @@ impl SemanticAnalyzer {
                             }
                         }
                     }
-                    field_map.entry(prop.key.clone()).or_insert_with(|| "String".to_string());
+                    field_map
+                        .entry(prop.key.clone())
+                        .or_insert_with(|| "Text".to_string());
                 }
 
                 let scope_name = self.scopes.last().unwrap().name.clone();
@@ -682,6 +1172,8 @@ impl SemanticAnalyzer {
                     kind: decl_kind.clone(),
                     obs_type: obs_type.to_string(),
                     mutable: true,
+                    is_const: false,
+                    ownership_state: OwnershipState::Owned,
                     scope: scope_name,
                     line: *line,
                     column: *column,
@@ -699,16 +1191,122 @@ impl SemanticAnalyzer {
         }
     }
 
-    pub fn infer_expr(&self, expr: &Expr) -> Result<String, CompilerDiagnostic> {
+    pub fn infer_expr(&mut self, expr: &Expr) -> Result<String, CompilerDiagnostic> {
         match expr {
             Expr::Literal { type_name, .. } => Ok(type_name.clone()),
 
             Expr::Identifier { name, line, column } => {
                 if let Some(sym) = self.resolve(name) {
+                    if sym.ownership_state == OwnershipState::Moved {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!(
+                                "Use of moved value '{}' after ownership transfer ('own')",
+                                name
+                            ),
+                        ));
+                    }
+                    if sym.ownership_state == OwnershipState::Released {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!("Use of released resource '{}' after 'release'", name),
+                        ));
+                    }
                     Ok(sym.obs_type.clone())
                 } else {
-                    Err(self.error(*line, *column, format!("Undefined identifier '{}'", name)))
+                    Err(self.error(
+                        *line,
+                        *column,
+                        format!("Undefined identifier '{}'", name),
+                    ))
                 }
+            }
+
+            Expr::Ownership {
+                mode,
+                operand,
+                line,
+                column,
+            } => {
+                let inner_type = self.infer_expr(operand)?;
+                if let Expr::Identifier {
+                    name: ref target_name,
+                    ..
+                } = **operand
+                {
+                    let (cur_state, is_mut) = match self.resolve(target_name) {
+                        Some(s) => (s.ownership_state.clone(), s.mutable),
+                        None => (OwnershipState::Owned, false),
+                    };
+                    match mode.as_str() {
+                        "own" => {
+                            if matches!(
+                                cur_state,
+                                OwnershipState::BorrowedImm(_) | OwnershipState::BorrowedMut
+                            ) {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!(
+                                        "Cannot move '{}' with 'own' while it is currently borrowed",
+                                        target_name
+                                    ),
+                                ));
+                            }
+                            if let Some(s) = self.resolve_mut(target_name) {
+                                s.ownership_state = OwnershipState::Moved;
+                            }
+                        }
+                        "borrow" => {
+                            if cur_state == OwnershipState::BorrowedMut {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!(
+                                        "Cannot immutably borrow '{}' while it is mutably borrowed",
+                                        target_name
+                                    ),
+                                ));
+                            }
+                            let next_count = match cur_state {
+                                OwnershipState::BorrowedImm(n) => n + 1,
+                                _ => 1,
+                            };
+                            if let Some(s) = self.resolve_mut(target_name) {
+                                s.ownership_state = OwnershipState::BorrowedImm(next_count);
+                            }
+                        }
+                        "borrow_change" => {
+                            if !is_mut {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!(
+                                        "Cannot mutably borrow ('borrow change') immutable binding '{}'",
+                                        target_name
+                                    ),
+                                ));
+                            }
+                            if cur_state != OwnershipState::Owned {
+                                return Err(self.error(
+                                    *line,
+                                    *column,
+                                    format!(
+                                        "Cannot mutably borrow '{}' while it is already borrowed",
+                                        target_name
+                                    ),
+                                ));
+                            }
+                            if let Some(s) = self.resolve_mut(target_name) {
+                                s.ownership_state = OwnershipState::BorrowedMut;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(inner_type)
             }
 
             Expr::Unary {
@@ -727,12 +1325,29 @@ impl SemanticAnalyzer {
                         ));
                     }
                     Ok("Bool".to_string())
-                } else {
-                    if t != "Int" && t != "Float64" && t != "Tensor" && t != "Any" {
+                } else if matches!(
+                    op.as_str(),
+                    "await" | "spawn" | "join" | "atomic" | "recover"
+                ) {
+                    Ok(t)
+                } else if op == "~" {
+                    if !Self::is_int_type(&t) && t != "Any" {
                         return Err(self.error(
                             *line,
                             *column,
-                            format!("Unary '{}' requires numeric or Tensor operand, got '{}'", op, t),
+                            format!("Bitwise '~' requires integer operand, got '{}'", t),
+                        ));
+                    }
+                    Ok(t)
+                } else {
+                    if !Self::is_numeric_type(&t) && !t.starts_with("Tensor") && t != "Any" {
+                        return Err(self.error(
+                            *line,
+                            *column,
+                            format!(
+                                "Unary '{}' requires numeric or Tensor operand, got '{}'",
+                                op, t
+                            ),
                         ));
                     }
                     Ok(t)
@@ -752,48 +1367,118 @@ impl SemanticAnalyzer {
                 if op == "and" || op == "or" {
                     return Ok("Bool".to_string());
                 }
+                if op == "|>" {
+                    return Ok(rt);
+                }
+                if op == "??" {
+                    return Ok(rt);
+                }
                 if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") {
                     return Ok("Bool".to_string());
                 }
+                if matches!(op.as_str(), "&" | "|" | "^" | "<<" | ">>") {
+                    if (Self::is_int_type(&lt) || lt == "Any")
+                        && (Self::is_int_type(&rt) || rt == "Any")
+                    {
+                        return Ok(lt);
+                    }
+                    return Err(self.error(
+                        *line,
+                        *column,
+                        format!(
+                            "Bitwise operator '{}' requires integer operands, got '{}' and '{}'",
+                            op, lt, rt
+                        ),
+                    ));
+                }
                 if op == "@" {
-                    if (lt == "Tensor" || lt == "Any") && (rt == "Tensor" || rt == "Any") {
+                    if (lt.starts_with("Tensor") || lt == "Any")
+                        && (rt.starts_with("Tensor") || rt == "Any")
+                    {
                         return Ok("Float64".to_string());
                     }
                     return Err(self.error(
                         *line,
                         *column,
-                        format!("Matrix operator '@' requires Tensor operands, got '{}' and '{}'", lt, rt),
+                        format!(
+                            "Matrix operator '@' requires Tensor operands, got '{}' and '{}'",
+                            lt, rt
+                        ),
                     ));
                 }
-                if op == "+" && (lt == "String" || rt == "String") {
-                    if !Self::types_compatible("String", &lt) || !Self::types_compatible("String", &rt) {
+                if op == "+" && (Self::is_text_type(&lt) || Self::is_text_type(&rt)) {
+                    if !self.types_compatible("Text", &lt) || !self.types_compatible("Text", &rt) {
                         return Err(self.error(
                             *line,
                             *column,
-                            format!("Cannot concatenate '{}' and '{}' without explicit str(...)", lt, rt),
+                            format!(
+                                "Cannot concatenate '{}' and '{}' without explicit str(...)",
+                                lt, rt
+                            ),
                         ));
                     }
-                    return Ok("String".to_string());
+                    return Ok(lt);
                 }
-                if lt == "Tensor" || rt == "Tensor" {
+                if lt.starts_with("Tensor") || rt.starts_with("Tensor") {
                     return Ok("Tensor".to_string());
                 }
-                if (lt == "Int" || lt == "Float64" || lt == "Any")
-                    && (rt == "Int" || rt == "Float64" || rt == "Any")
+                if (Self::is_numeric_type(&lt) || lt == "Any")
+                    && (Self::is_numeric_type(&rt) || rt == "Any")
                 {
-                    if lt == "Float64" || rt == "Float64" {
-                        return Ok("Float64".to_string());
+                    if Self::is_float_type(&lt) {
+                        return Ok(lt);
                     }
-                    if lt == "Int" && rt == "Int" {
-                        return Ok("Int".to_string());
+                    if Self::is_float_type(&rt) {
+                        return Ok(rt);
+                    }
+                    if Self::is_int_type(&lt) && Self::is_int_type(&rt) {
+                        return Ok(lt);
                     }
                     return Ok("Any".to_string());
                 }
                 Err(self.error(
                     *line,
                     *column,
-                    format!("Unsupported binary operator '{}' for types '{}' and '{}'", op, lt, rt),
+                    format!(
+                        "Unsupported binary operator '{}' for types '{}' and '{}'",
+                        op, lt, rt
+                    ),
                 ))
+            }
+
+            Expr::Range { start, end, line, column, .. } => {
+                let st = self.infer_expr(start)?;
+                let et = self.infer_expr(end)?;
+                if (!Self::is_int_type(&st) && st != "Any")
+                    || (!Self::is_int_type(&et) && et != "Any")
+                {
+                    return Err(self.error(
+                        *line,
+                        *column,
+                        format!(
+                            "Range bounds must be integers, got '{}' and '{}'",
+                            st, et
+                        ),
+                    ));
+                }
+                Ok("List[Int]".to_string())
+            }
+
+            Expr::Cast {
+                expr: inner,
+                target_type,
+                ..
+            } => {
+                let _ = self.infer_expr(inner)?;
+                Ok(target_type.display_name())
+            }
+
+            Expr::TryPropagate { expr: inner, .. } => {
+                let inner_t = self.infer_expr(inner)?;
+                if inner_t.starts_with("Result<") || inner_t.starts_with("Option<") {
+                    return Ok("Any".to_string());
+                }
+                Ok(inner_t)
             }
 
             Expr::List { elements, .. } => {
@@ -815,7 +1500,7 @@ impl SemanticAnalyzer {
             } => {
                 let obj_t = self.infer_expr(object)?;
                 let idx_t = self.infer_expr(index)?;
-                if idx_t != "Int" && idx_t != "Any" {
+                if !Self::is_int_type(&idx_t) && idx_t != "Any" {
                     return Err(self.error(
                         *line,
                         *column,
@@ -825,7 +1510,7 @@ impl SemanticAnalyzer {
                 if obj_t.starts_with("List[") && obj_t.ends_with(']') {
                     return Ok(obj_t[5..obj_t.len() - 1].to_string());
                 }
-                if obj_t == "Tensor" {
+                if obj_t.starts_with("Tensor") {
                     return Ok("Float64".to_string());
                 }
                 Ok("Any".to_string())
@@ -836,9 +1521,10 @@ impl SemanticAnalyzer {
                 property,
                 line,
                 column,
+                ..
             } => {
                 let obj_t = self.infer_expr(object)?;
-                if obj_t == "Tensor" {
+                if obj_t.starts_with("Tensor") {
                     if property == "shape" {
                         return Ok("List[Int]".to_string());
                     }
@@ -851,19 +1537,24 @@ impl SemanticAnalyzer {
                         return Ok("Int".to_string());
                     }
                     if property == "name" || property == "tag" {
-                        return Ok("String".to_string());
+                        return Ok("Text".to_string());
                     }
                 }
                 if obj_t == "Scene" {
                     if property == "name" || property == "gltf_version" {
-                        return Ok("String".to_string());
+                        return Ok("Text".to_string());
                     }
                     if property == "node_count" {
                         return Ok("Int".to_string());
                     }
                 }
-                // Check if object is an identifier of a world/agent/npc or custom struct
-                if let Expr::Identifier { name: ref id_name, .. } = **object {
+                if obj_t == "Error" && property == "message" {
+                    return Ok("Text".to_string());
+                }
+                if let Expr::Identifier {
+                    name: ref id_name, ..
+                } = **object
+                {
                     if let Some(sym) = self.resolve(id_name) {
                         if let Some(ft) = sym.fields.get(property) {
                             return Ok(ft.clone());
@@ -875,7 +1566,10 @@ impl SemanticAnalyzer {
                         return Ok(ft.clone());
                     }
                 }
-                if obj_t == "World" || obj_t == "Agent" || obj_t == "NPC" || obj_t == "Any" {
+                if matches!(
+                    obj_t.as_str(),
+                    "World" | "Agent" | "Network" | "Model" | "Entity" | "Scene" | "System" | "NPC" | "Any"
+                ) {
                     return Ok("Any".to_string());
                 }
                 Err(self.error(
@@ -890,22 +1584,31 @@ impl SemanticAnalyzer {
                 args,
                 line,
                 column,
+                ..
             } => {
                 let target_name = match &**callee {
-                    Expr::Identifier { name, .. } => Some(name.as_str()),
-                    Expr::Member { property, .. } => Some(property.as_str()),
+                    Expr::Identifier { name, .. } => Some(name.clone()),
+                    Expr::Member { property, .. } => Some(property.clone()),
                     _ => None,
                 };
                 if let Some(fn_name) = target_name {
-                    let sym = self.resolve(fn_name).cloned().ok_or_else(|| {
-                        self.error(*line, *column, format!("Undefined function or type '{}'", fn_name))
+                    let sym = self.resolve(&fn_name).cloned().ok_or_else(|| {
+                        self.error(
+                            *line,
+                            *column,
+                            format!("Undefined function or type '{}'", fn_name),
+                        )
                     })?;
                     for a in args {
                         let _ = self.infer_expr(&a.value)?;
                     }
                     Ok(sym.obs_type)
                 } else {
-                    Err(self.error(*line, *column, "Callee must be a function or type identifier"))
+                    Err(self.error(
+                        *line,
+                        *column,
+                        "Callee must be a function or type identifier",
+                    ))
                 }
             }
         }

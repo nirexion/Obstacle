@@ -978,6 +978,8 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
                 } else {
                     regs[ins.dst] = Value::make_int(-v.int_val);
                 }
+            } else if (uop == "~") {
+                regs[ins.dst] = Value::make_int(~v.int_val);
             } else {
                 regs[ins.dst] = v;
             }
@@ -1246,7 +1248,15 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
         } else if (op == "DECL_ENGINE") {
             has_engine_activity_ = true;
             std::string decl_kind = ins.args[0];
-            std::string type_name = (decl_kind == "world") ? "World" : (decl_kind == "agent" ? "Agent" : "NPC");
+            std::string type_name = "Struct";
+            if (decl_kind == "world") type_name = "World";
+            else if (decl_kind == "agent") type_name = "Agent";
+            else if (decl_kind == "network") type_name = "Network";
+            else if (decl_kind == "entity") type_name = "Entity";
+            else if (decl_kind == "scene") type_name = "Scene";
+            else if (decl_kind == "system") type_name = "System";
+            else if (decl_kind == "npc") type_name = "NPC";
+
             std::vector<std::string> order = {"name"};
             std::map<std::string, Value> fields;
             fields["name"] = Value::make_string(ins.dst);
@@ -1268,13 +1278,15 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
                 if (fields.find("weather") == fields.end()) fields["weather"] = Value::make_string("dynamic");
                 if (fields.find("ai_controller") == fields.end()) fields["ai_controller"] = Value::make_string("none");
                 fields["tick_count"] = Value::make_int(0);
-                fields["entity_count"] = Value::make_int(0);
+                fields["entity_count"] = Value::make_int(static_cast<int64_t>(ecs_entities_.size()));
                 order.push_back("tick_count");
                 order.push_back("entity_count");
                 audit_log_.push_back({sim_ticks_, "world:" + ins.dst, "declare_world", true,
                                       "Initialized world " + ins.dst});
             } else if (decl_kind == "agent") {
-                std::string ctrl = fields.count("control") ? fields["control"].format() : "permitted_entities";
+                std::string ctrl = fields.count("control")
+                                       ? fields["control"].format()
+                                       : (fields.count("autonomy") ? fields["autonomy"].format() : "permitted_entities");
                 if (ctrl == "unrestricted_os" || ctrl == "root_shell" || ctrl == "host_filesystem" || ctrl == "kernel_access") {
                     audit_log_.push_back({sim_ticks_, "agent:" + ins.dst, "request_control:" + ctrl, false,
                                           "Blocked unsafe control scope " + ctrl});
@@ -1289,6 +1301,37 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
                 order.push_back("autonomy_mode");
                 audit_log_.push_back({sim_ticks_, "agent:" + ins.dst, "declare_agent(control=" + ctrl + ")", true,
                                       "Verified safe agent sandbox boundary"});
+            } else if (decl_kind == "network") {
+                if (fields.find("architecture") == fields.end()) fields["architecture"] = Value::make_string("MLP");
+                audit_log_.push_back({sim_ticks_, "network:" + ins.dst, "declare_network", true,
+                                      "Initialized neural network " + ins.dst});
+            } else if (decl_kind == "entity") {
+                ECSEntity ent;
+                ent.id = next_entity_id_++;
+                ent.name = ins.dst;
+                ent.tag = "Entity";
+                ent.components = {"Transform", "Health"};
+                if (fields.count("component.Transform.position") &&
+                    fields["component.Transform.position"].kind == ValueKind::Struct) {
+                    auto& pos_st = fields["component.Transform.position"].struct_val->fields;
+                    ent.x = pos_st["x"].as_number();
+                    ent.y = pos_st["y"].as_number();
+                    ent.z = pos_st["z"].as_number();
+                }
+                ecs_entities_.push_back(ent);
+                fields["id"] = Value::make_int(ent.id);
+                fields["tag"] = Value::make_string("Entity");
+                order.push_back("id");
+                order.push_back("tag");
+                audit_log_.push_back({sim_ticks_, "entity:" + ins.dst, "declare_entity", true,
+                                      "Registered ECS entity " + ins.dst});
+            } else if (decl_kind == "scene") {
+                SceneGraph sg;
+                sg.name = ins.dst;
+                sg.nodes.push_back({"MainCamera", "PerspectiveCamera", 0.0, 5.0, -10.0});
+                scenes_[ins.dst] = sg;
+                fields["node_count"] = Value::make_int(1);
+                order.push_back("node_count");
             } else if (decl_kind == "npc") {
                 if (fields.find("behavior") == fields.end()) fields["behavior"] = Value::make_string("autonomous");
                 fields["state"] = Value::make_string("idle");
@@ -1392,8 +1435,8 @@ Value VirtualMachine::invoke_call(const std::string& fn_name,
         return Value::make_struct(fn_name, struct_kinds_[fn_name], field_names, std::move(field_map));
     }
 
-    // 3. Built-in core, tensor, 3D math, ECS, scene, simulation, and AGI functions
-    if (fn_name == "print") {
+    // 3. Built-in core, v1.0 error/option/bitwise, tensor, 3D math, ECS, scene, simulation, and AGI functions
+    if (fn_name == "print" || fn_name == "show") {
         std::ostringstream oss;
         for (size_t i = 0; i < args.size(); ++i) {
             if (i > 0) oss << " ";
@@ -1401,6 +1444,87 @@ Value VirtualMachine::invoke_call(const std::string& fn_name,
         }
         stdout_lines_.push_back(oss.str());
         return Value::make_void();
+    }
+    if (fn_name == "Some" || fn_name == "Ok") {
+        Value inner = args.empty() ? Value::make_void() : args[0];
+        return Value::make_struct(fn_name == "Some" ? "Option" : "Result", "enum",
+                                  {"variant", "value"},
+                                  {{"variant", Value::make_string(fn_name)}, {"value", inner}});
+    }
+    if (fn_name == "None") {
+        return Value::make_struct("Option", "enum", {"variant"},
+                                  {{"variant", Value::make_string("None")}});
+    }
+    if (fn_name == "Err") {
+        std::string msg = args.empty() ? "error" : args[0].format();
+        return Value::make_struct("Error", "enum", {"variant", "message"},
+                                  {{"variant", Value::make_string("Err")},
+                                   {"message", Value::make_string(msg)}});
+    }
+    if (fn_name == "__is_err__") {
+        if (args.empty()) return Value::make_bool(false);
+        if (args[0].kind == ValueKind::Struct && args[0].struct_val) {
+            auto it = args[0].struct_val->fields.find("variant");
+            if (it != args[0].struct_val->fields.end() && it->second.format() == "Err") {
+                return Value::make_bool(true);
+            }
+            if (args[0].struct_val->type_name == "Error") {
+                return Value::make_bool(true);
+            }
+        }
+        return Value::make_bool(false);
+    }
+    if (fn_name == "__try_unwrap__") {
+        if (args.empty()) return Value::make_void();
+        if (args[0].kind == ValueKind::Struct && args[0].struct_val) {
+            auto it = args[0].struct_val->fields.find("value");
+            if (it != args[0].struct_val->fields.end()) {
+                return it->second;
+            }
+        }
+        return args[0];
+    }
+    if (fn_name == "__raise_unhandled__") {
+        std::string msg = args.empty() ? "Unhandled error" : args[0].format();
+        throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
+                                 "[RuntimeError] " + filename_ + ":" + std::to_string(line) + ":" +
+                                 std::to_string(col) + ": Unhandled raised error: " + msg);
+    }
+    if (fn_name == "__v1_binop__" && args.size() >= 3) {
+        std::string bop = args[0].format();
+        const Value& l = args[1];
+        const Value& r = args[2];
+        if (bop == "??") {
+            if (l.kind == ValueKind::Void) return r;
+            if (l.kind == ValueKind::Struct && l.struct_val) {
+                auto it = l.struct_val->fields.find("variant");
+                if (it != l.struct_val->fields.end()) {
+                    std::string var = it->second.format();
+                    if (var == "None" || var == "Err") return r;
+                    auto vit = l.struct_val->fields.find("value");
+                    if (vit != l.struct_val->fields.end()) return vit->second;
+                }
+            }
+            return l;
+        }
+        int64_t a = l.int_val;
+        int64_t b = r.int_val;
+        if (bop == "&") return Value::make_int(a & b);
+        if (bop == "|") return Value::make_int(a | b);
+        if (bop == "^") return Value::make_int(a ^ b);
+        if (bop == "<<") return Value::make_int(a << b);
+        if (bop == ">>") return Value::make_int(a >> b);
+        return Value::make_int(0);
+    }
+    if (fn_name == "research") {
+        std::string topic = args.empty() ? "general" : args[0].format();
+        return Value::make_string("Completed sandboxed research on: " + topic);
+    }
+    if (fn_name == "infer") {
+        return Value::make_tensor_1d({0.92, 0.05, 0.03});
+    }
+    if (fn_name == "train") {
+        return Value::make_float(0.0412);
     }
     if (fn_name == "range") {
         int64_t start = 0, stop = 0, step = 1;

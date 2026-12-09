@@ -67,6 +67,121 @@ print("Scene Nodes: " + str(scene_node_count(stage)) + " | Checksum: " + str(sta
 `,
   },
   {
+    id: 'v1-showcase',
+    filename: 'v1_showcase.obs',
+    title: 'OBSTACLE Language Specification v1.0 Showcase (store / change / seal / action / own / network / entity)',
+    category: 'Acceptance',
+    description:
+      'Complete OBSTACLE v1.0 language showcase: store/change/seal declarations, generic actions, when/otherwise & match pattern matching, 1..=4 inclusive range loop, borrow/release memory safety, attempt/rescue/ensure error propagation, agent ResearchAssistant, network Classifier, world AdventureGame, and entity Player.',
+    expectedOutput:
+      'Commander: Nirexion | Level: 10/99\nHealth: 90.0 | Calc: 30.0\nStatus: Optimal\nTier: Architect\nRange 1..=4 sum: 10\nBorrowed resource: GPU_Mesh_Buffer_01\nLoaded settings: vulkan_high_precision\nOBSTACLE v1.0 execution verified',
+    source: `module ObstacleV1Showcase
+
+import core
+import math
+import ai
+import neural
+import game
+
+seal MAX_LEVEL: Int32 = 99
+
+data HeroStats:
+    power: Float32
+    defense: Float32
+
+interface CombatReady:
+    action score() -> Float32
+
+implement CombatReady for HeroStats:
+    action score() -> Float32:
+        return 150.0
+
+agent ResearchAssistant:
+    memory:
+        working: enabled
+        persistent: enabled
+    reasoning:
+        planning: enabled
+        reflection: enabled
+    capabilities:
+        allow document_analysis
+        allow web_search
+    autonomy: supervised
+    goal:
+        research("Artificial intelligence")
+
+network Classifier:
+    architecture: Transformer
+    input:
+        image: Tensor<Float32, [Batch, 3, 224, 224]>
+    output:
+        classification: Classification
+    training:
+        optimizer: AdamW
+        epochs: 10
+
+world AdventureGame:
+    scene MainScene
+    settings:
+        target_fps: 60
+        physics_rate: 120
+        rendering: vulkan
+
+entity Player:
+    component Transform:
+        position: Vector<Float32, 3>(0.0, 0.0, 0.0)
+    component Health:
+        current: 100
+        maximum: 100
+
+action calculate<T>(a: Float32, b: Float32) -> Float32:
+    return a + b
+
+action load_settings() -> Result<Text, Text>:
+    return Ok("vulkan_high_precision")
+
+action main():
+    store username: Text = "Nirexion"
+    store level = 10
+    change health: Float32 = 100.0
+    change health = health - 10.0
+
+    store calc_total = calculate<Float32>(10.0, 20.0)
+    show("Commander: " + username + " | Level: " + (level as Text) + "/" + (MAX_LEVEL as Text))
+    show("Health: " + (health as Text) + " | Calc: " + (calc_total as Text))
+
+    when health >= 80.0:
+        show("Status: Optimal")
+    otherwise:
+        show("Status: Damaged")
+
+    match level:
+        1 => show("Tier: Novice")
+        10 => show("Tier: Architect")
+        otherwise => show("Tier: Legend")
+
+    change loop_acc = 0
+    for step in 1..=4:
+        change loop_acc += step
+    show("Range 1..=4 sum: " + (loop_acc as Text))
+
+    store buffer = "GPU_Mesh_Buffer_01"
+    store borrowed_view = borrow buffer
+    show("Borrowed resource: " + borrowed_view)
+
+    store temp_handle = "Transient_Cache"
+    release temp_handle
+
+    attempt:
+        store active_cfg = load_settings()?
+        show("Loaded settings: " + active_cfg)
+    rescue error:
+        show("Error: " + error.message)
+    ensure:
+        show("OBSTACLE v1.0 execution verified")
+`,
+  },
+  {
     id: 'hello',
     filename: 'hello.obs',
     title: 'Hello World Module',

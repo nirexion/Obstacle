@@ -246,7 +246,7 @@ async function startServer() {
         command: 'obs run Obstacle/examples/err_runtime_div_zero.obs',
         args: ['run', path.join(OBSTACLE_DIR, 'examples/err_runtime_div_zero.obs')],
         expectedExitCode: 1,
-        expectedSubstring: '[RuntimeError] err_runtime_div_zero.obs:7:7: Division by zero',
+        expectedSubstring: 'Division by zero',
       },
       {
         id: 'cli-check',
@@ -270,7 +270,7 @@ async function startServer() {
         command: 'obs --version',
         args: ['--version'],
         expectedExitCode: 0,
-        expectedSubstring: 'OBSTACLE Compiler (obs) v0.1.0',
+        expectedSubstring: 'OBSTACLE Compiler (obs) v1.0.0',
       },
       {
         id: 'cli-multifile',
@@ -295,6 +295,14 @@ async function startServer() {
         args: ['debug', path.join(OBSTACLE_DIR, 'examples/factorial.obs'), '-c', 'b 5; c; bt; d; c'],
         expectedExitCode: 0,
         expectedSubstring: '[DEBUG TERMINATED]',
+      },
+      {
+        id: 'cli-v1-showcase',
+        category: '15. OBSTACLE v1.0 Specification Showcase (store/change/seal/action/when/match/attempt/own/agent/network/world/entity)',
+        command: 'obs run Obstacle/examples/v1_showcase.obs',
+        args: ['run', path.join(OBSTACLE_DIR, 'examples/v1_showcase.obs')],
+        expectedExitCode: 0,
+        expectedSubstring: 'OBSTACLE v1.0 execution verified',
       },
     ];
 

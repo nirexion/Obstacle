@@ -150,12 +150,173 @@ mod tests {
     }
 
     #[test]
-    fn test_native_lexer_indentation_and_arrows() {
-        let src = "fn add(a: Int, b: Int) -> Int:\n    return a + b\nprint(add(10, 20))\n";
-        let toks = Lexer::new(src, "add.obs").tokenize().expect("lex succeeds");
-        assert!(toks.iter().any(|t| t.kind == lexer::TokenType::ARROW));
-        assert!(toks.iter().any(|t| t.kind == lexer::TokenType::INDENT));
-        assert!(toks.iter().any(|t| t.kind == lexer::TokenType::DEDENT));
+    fn test_v1_reserved_keywords_and_operators_catalog() {
+        assert!(lexer::is_reserved_keyword("store"));
+        assert!(lexer::is_reserved_keyword("change"));
+        assert!(lexer::is_reserved_keyword("seal"));
+        assert!(lexer::is_reserved_keyword("action"));
+        assert!(lexer::is_reserved_keyword("when"));
+        assert!(lexer::is_reserved_keyword("otherwise"));
+        assert!(lexer::is_reserved_keyword("attempt"));
+        assert!(lexer::is_reserved_keyword("rescue"));
+        assert!(lexer::is_reserved_keyword("own"));
+        assert!(lexer::is_reserved_keyword("borrow"));
+        assert!(lexer::is_reserved_keyword("release"));
+        assert!(lexer::is_reserved_keyword("network"));
+        assert!(lexer::is_reserved_keyword("entity"));
+        assert!(lexer::is_reserved_keyword("component"));
+        assert_eq!(lexer::RESERVED_KEYWORDS_V1.len(), 66);
+
+        let src = "store a = 1..=5\nchange b = x ?? y |> f\n";
+        let toks = Lexer::new(src, "ops.obs").tokenize().expect("lex v1 ops");
+        assert!(toks.iter().any(|t| t.kind == lexer::TokenType::STORE));
+        assert!(toks.iter().any(|t| t.kind == lexer::TokenType::RANGE_INCL));
+        assert!(toks.iter().any(|t| t.kind == lexer::TokenType::COALESCE));
+        assert!(toks.iter().any(|t| t.kind == lexer::TokenType::PIPE_GT));
+    }
+
+    #[test]
+    fn test_v1_declarations_mutability_and_seal_constants() {
+        let valid_v1 = r#"
+store username: Text = "Nirexion"
+store level = 10
+change health: Float32 = 100.0
+seal MAX_LEVEL = 99
+change health = health - 10.0
+show(username)
+show(level)
+show(health)
+show(MAX_LEVEL)
+"#;
+        let (_, exec) = compile_and_execute(valid_v1, "v1_decls.obs", None).expect("v1 decls run");
+        assert_eq!(exec.stdout.trim(), "Nirexion\n10\n90.0\n99");
+
+        // Reject mutating a `store` immutable variable with `change`
+        let bad_mut_store = "store locked = 42\nchange locked = 50\n";
+        let err = compile_source(bad_mut_store, "bad_store.obs", None)
+            .err()
+            .expect("must reject mutating store variable");
+        assert_eq!(err.phase, diagnostics::DiagnosticPhase::Semantic);
+        assert!(err.message.contains("Cannot mutate immutable variable 'locked'"));
+
+        // Reject non-const initializer on `seal`
+        let bad_seal = "action get_val() -> Int32:\n    return 5\nseal BAD_CONST = get_val()\n";
+        let err_seal = compile_source(bad_seal, "bad_seal.obs", None)
+            .err()
+            .expect("must reject runtime call in seal");
+        assert_eq!(err_seal.phase, diagnostics::DiagnosticPhase::Semantic);
+        assert!(err_seal.message.contains("compile-time constant"));
+    }
+
+    #[test]
+    fn test_v1_actions_generics_control_flow_and_error_handling() {
+        let src = r#"
+action calculate(a: Float32, b: Float32) -> Float32:
+    return a + b
+
+action load_settings() -> Result<Text, Text>:
+    return Ok("high_perf_mode")
+
+action main():
+    store result = calculate(10.0, 20.0)
+    when result >= 30.0:
+        show("calc_ok")
+    otherwise:
+        show("calc_fail")
+
+    match 2:
+        1 => show("one")
+        2 => show("two")
+        otherwise => show("other")
+
+    change count = 0
+    loop:
+        change count += 1
+        when count == 3:
+            break
+    show(count)
+
+    attempt:
+        store s = load_settings()?
+        show(s)
+        raise "simulated_fault"
+    rescue error:
+        show("rescued:" + error.message)
+    ensure:
+        show("ensured")
+"#;
+        let (_, exec) = compile_and_execute(src, "v1_flow.obs", None).expect("v1 flow runs");
+        assert_eq!(
+            exec.stdout.trim(),
+            "calc_ok\ntwo\n3\nhigh_perf_mode\nrescued:simulated_fault\nensured"
+        );
+    }
+
+    #[test]
+    fn test_v1_ownership_borrowing_and_release_safety() {
+        // Valid ownership transfer and borrow
+        let ok_mem = r#"
+store buf = "vertex_buffer"
+store view = borrow buf
+show(view)
+store owned_buf = "temp_buffer"
+release owned_buf
+"#;
+        let (_, exec) = compile_and_execute(ok_mem, "ok_mem.obs", None).expect("ok_mem runs");
+        assert_eq!(exec.stdout.trim(), "vertex_buffer");
+
+        // 1. Reject use-after-move (`own`)
+        let use_after_move = "store a = \"data\"\nstore b = own a\nshow(a)\n";
+        let err_move = compile_source(use_after_move, "move_err.obs", None)
+            .err()
+            .expect("must reject use after move");
+        assert!(err_move.message.contains("Use of moved value 'a'"));
+
+        // 2. Reject use-after-release (`release`)
+        let use_after_rel = "store res = \"shader\"\nrelease res\nshow(res)\n";
+        let err_rel = compile_source(use_after_rel, "rel_err.obs", None)
+            .err()
+            .expect("must reject use after release");
+        assert!(err_rel.message.contains("Use of released resource 'res'"));
+
+        // 3. Reject mutable borrow (`borrow change`) on immutable `store` binding
+        let bad_mut_borrow = "store imm = 10\nstore r = borrow change imm\n";
+        let err_bor = compile_source(bad_mut_borrow, "borrow_err.obs", None)
+            .err()
+            .expect("must reject mutable borrow of immutable binding");
+        assert!(err_bor.message.contains("Cannot mutably borrow"));
+    }
+
+    #[test]
+    fn test_v1_ai_agent_neural_network_and_game_world_constructs() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let showcase_path = manifest_dir.join("../../examples/v1_showcase.obs");
+        let src = fs::read_to_string(&showcase_path).expect("read v1_showcase.obs");
+        let (bundle, exec) =
+            compile_and_execute(&src, "v1_showcase.obs", None).expect("v1_showcase executes");
+        assert!(exec.stdout.contains("Commander: Nirexion | Level: 10/99"));
+        assert!(exec.stdout.contains("Health: 90.0 | Calc: 30.0"));
+        assert!(exec.stdout.contains("Status: Optimal"));
+        assert!(exec.stdout.contains("Tier: Architect"));
+        assert!(exec.stdout.contains("Range 1..=4 sum: 10"));
+        assert!(exec.stdout.contains("Loaded settings: vulkan_high_precision"));
+        assert!(exec.stdout.contains("OBSTACLE v1.0 execution verified"));
+        assert!(bundle.symbols.iter().any(|s| s.name == "ResearchAssistant" && s.obs_type == "Agent"));
+        assert!(bundle.symbols.iter().any(|s| s.name == "Classifier" && s.obs_type == "Network"));
+        assert!(bundle.symbols.iter().any(|s| s.name == "AdventureGame" && s.obs_type == "World"));
+        assert!(bundle.symbols.iter().any(|s| s.name == "Player" && s.obs_type == "Entity"));
+    }
+
+    #[test]
+    fn test_v1_migration_tool_upgrades_legacy_syntax() {
+        let legacy = "fn add(a: Int, b: Int) -> Int:\n    let sum: Int = a + b\n    if sum > 0:\n        print(sum)\n    return sum\n";
+        let toks = Lexer::new(legacy, "legacy.obs").tokenize().unwrap();
+        let prog = Parser::new(toks, legacy, "legacy.obs").parse().unwrap();
+        let migrated = formatter::Formatter::migrate_to_v1(&prog);
+        assert!(migrated.contains("action add(a: Int, b: Int) -> Int:"));
+        assert!(migrated.contains("store sum: Int = a + b"));
+        assert!(migrated.contains("when sum > 0:"));
+        assert!(migrated.contains("show(sum)"));
     }
 
     #[test]
@@ -172,7 +333,10 @@ mod tests {
             ("nested_blocks.obs", "Nested block total: 51"),
             ("loops.obs", "0\n1\n2\n3\n4"),
             ("factorial.obs", "120"),
-            ("agi_world_simulation.obs", "World: FantasyWorld | AI: WorldIntelligence | Ticks: 60"),
+            (
+                "agi_world_simulation.obs",
+                "World: FantasyWorld | AI: WorldIntelligence | Ticks: 60",
+            ),
         ];
 
         for (file, expected_substr) in cases {
@@ -213,7 +377,9 @@ mod tests {
             .err()
             .expect("should reject type mismatch");
         assert_eq!(err_type.phase, diagnostics::DiagnosticPhase::Semantic);
-        assert!(err_type.format_cli().contains("Type mismatch in declaration of 'age'"));
+        assert!(err_type
+            .format_cli()
+            .contains("Type mismatch in declaration of 'age'"));
 
         // 2. Undefined variable
         let src_undef = fs::read_to_string(examples_dir.join("err_undefined_var.obs")).unwrap();
@@ -221,7 +387,9 @@ mod tests {
             .err()
             .expect("should reject undefined variable");
         assert_eq!(err_undef.phase, diagnostics::DiagnosticPhase::Semantic);
-        assert!(err_undef.format_cli().contains("Undefined identifier 'undeclared_variable'"));
+        assert!(err_undef
+            .format_cli()
+            .contains("Undefined identifier 'undeclared_variable'"));
 
         // 3. Invalid syntax
         let src_syn = fs::read_to_string(examples_dir.join("err_invalid_syntax.obs")).unwrap();

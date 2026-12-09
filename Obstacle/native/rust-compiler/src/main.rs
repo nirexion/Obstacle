@@ -13,7 +13,7 @@ use obstacle_compiler::{
 
 fn print_help() {
     println!(
-        "OBSTACLE Native Compiler & Runtime Toolchain (obs) v0.2.0
+        "OBSTACLE Native Compiler & Runtime Toolchain (obs) — Language Specification v1.0
 Architecture: Rust Frontend (obstacle_compiler) + C++20 OBIR Virtual Machine (libobstacle_vm, ABI v1.0.0)
 Zero-Python Standalone Native Execution Engine
 
@@ -22,6 +22,7 @@ Usage:
   obs check <file.obs|file.obir> [--json]
   obs build <file.obs> [-o <out.obir>] [--native -o <executable>]
   obs fmt [--check] <file.obs>
+  obs migrate <file.obs> [-o <out_v1.obs>]
   obs inspect <file.obs>
   obs test
   obs --version
@@ -40,7 +41,7 @@ fn main() -> ExitCode {
     match subcmd {
         "--version" | "-v" => {
             println!(
-                "OBSTACLE Compiler (obs) v0.1.0 [Native Rust 1.75 + C++20 OBIR VM v0.2.0, ABI 0x{:08x}]",
+                "OBSTACLE Compiler (obs) v1.0.0 [Native Rust 1.75 + C++20 OBIR VM v0.2.0, ABI 0x{:08x}]",
                 CppVmRuntime::abi_version()
             );
             return ExitCode::SUCCESS;
@@ -54,6 +55,9 @@ fn main() -> ExitCode {
         }
         "fmt" => {
             return handle_fmt(&args[1..]);
+        }
+        "migrate" => {
+            return handle_migrate(&args[1..]);
         }
         "debug" => {
             return handle_debug(&args[1..]);
@@ -127,6 +131,65 @@ fn handle_fmt(args: &[String]) -> ExitCode {
     }
 }
 
+fn handle_migrate(args: &[String]) -> ExitCode {
+    let mut file_arg: Option<String> = None;
+    let mut out_arg: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if (args[i] == "-o" || args[i] == "--output") && i + 1 < args.len() {
+            i += 1;
+            out_arg = Some(args[i].clone());
+        } else if !args[i].starts_with('-') && file_arg.is_none() {
+            file_arg = Some(args[i].clone());
+        }
+        i += 1;
+    }
+    let filepath = match file_arg {
+        Some(f) => PathBuf::from(f),
+        None => {
+            eprintln!("Usage: obs migrate <file.obs> [-o <out_v1.obs>]");
+            return ExitCode::from(1);
+        }
+    };
+    let bname = basename_str(&filepath);
+    let src = match fs::read_to_string(&filepath) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[MigrateError] Cannot read '{}': {}", filepath.display(), e);
+            return ExitCode::from(1);
+        }
+    };
+    let tokens = match Lexer::new(&src, &bname).tokenize() {
+        Ok(t) => t,
+        Err(d) => {
+            eprintln!("{}", d.format_cli());
+            return ExitCode::from(1);
+        }
+    };
+    let prog = match Parser::new(tokens, &src, &bname).parse() {
+        Ok(p) => p,
+        Err(d) => {
+            eprintln!("{}", d.format_cli());
+            return ExitCode::from(1);
+        }
+    };
+    let migrated = Formatter::migrate_to_v1(&prog);
+    if let Some(out_p) = out_arg {
+        if let Err(e) = fs::write(&out_p, &migrated) {
+            eprintln!("[MigrateError] Cannot write '{}': {}", out_p, e);
+            return ExitCode::from(1);
+        }
+        println!(
+            "[MIGRATE OK] Upgraded '{}' to OBSTACLE v1.0 syntax -> '{}'",
+            filepath.display(),
+            out_p
+        );
+    } else {
+        print!("{}", migrated);
+    }
+    ExitCode::SUCCESS
+}
+
 fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
     let mut file_arg: Option<String> = None;
     let mut out_arg: Option<String> = None;
@@ -178,7 +241,6 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
         }
     };
 
-    // Direct .obir file handling via C++20 OBIR Virtual Machine
     if is_obir {
         let mut vm = CppVmRuntime::new();
         if subcmd == "check" {
@@ -237,7 +299,10 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
             }
             Err(diag) => {
                 if json_mode {
-                    println!("{}", format_failure_pipeline_json(&raw_content, &bname, None, &diag));
+                    println!(
+                        "{}",
+                        format_failure_pipeline_json(&raw_content, &bname, None, &diag)
+                    );
                 } else {
                     eprintln!("{}", diag.format_cli());
                 }
@@ -247,7 +312,10 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
 
         "inspect" => match compile_source(&raw_content, &bname, base_dir) {
             Ok(bundle) => {
-                println!("=== OBSTACLE Native Rust Compiler Pipeline Inspection: {} ===", bname);
+                println!(
+                    "=== OBSTACLE v1.0 Native Rust Compiler Pipeline Inspection: {} ===",
+                    bname
+                );
                 println!("Tokens: {}", bundle.tokens.len().saturating_sub(1));
                 println!("AST Top-Level Statements: {}", bundle.ast.statements.len());
                 println!("OBIR Disassembly:\n{}", bundle.obir.format_ir());
@@ -265,7 +333,11 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
                     let out_path = out_arg
                         .map(PathBuf::from)
                         .unwrap_or_else(|| filepath.with_extension("bin"));
-                    match compile_obir_to_native_executable(&bundle.obir.to_json(), &bname, &out_path) {
+                    match compile_obir_to_native_executable(
+                        &bundle.obir.to_json(),
+                        &bname,
+                        &out_path,
+                    ) {
                         Ok(()) => {
                             println!(
                                 "[NATIVE BUILD OK] Compiled '{}' -> native x86-64 executable '{}' ({} OBIR instructions)",
@@ -315,8 +387,11 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
                         return ExitCode::from(1);
                     }
                 };
-                let tmp_bin = env::temp_dir().join(format!("obs_native_run_{}", std::process::id()));
-                if let Err(e) = compile_obir_to_native_executable(&bundle.obir.to_json(), &bname, &tmp_bin) {
+                let tmp_bin =
+                    env::temp_dir().join(format!("obs_native_run_{}", std::process::id()));
+                if let Err(e) =
+                    compile_obir_to_native_executable(&bundle.obir.to_json(), &bname, &tmp_bin)
+                {
                     eprintln!("[BuildError] {}", e);
                     return ExitCode::from(1);
                 }
@@ -341,7 +416,12 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
                     if json_mode {
                         println!(
                             "{}",
-                            format_failure_pipeline_json(&raw_content, &bname, partial.as_ref(), &diag)
+                            format_failure_pipeline_json(
+                                &raw_content,
+                                &bname,
+                                partial.as_ref(),
+                                &diag
+                            )
                         );
                     } else {
                         eprintln!("{}", diag.format_cli());
@@ -357,17 +437,37 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
 
 fn run_builtin_verification_suite() -> ExitCode {
     let checks: Vec<(&str, &str, &str)> = vec![
-        ("hello_native.obs", "fn main() -> Void:\n    print(\"Welcome to OBSTACLE\")\nmain()\n", "Welcome to OBSTACLE"),
-        ("sum_native.obs", "let x: Int = 10\nlet y: Int = 20\nprint(x + y)\n", "30"),
-        ("fact_native.obs", "fn fact(n: Int) -> Int:\n    if n <= 1:\n        return 1\n    return n * fact(n - 1)\nprint(fact(5))\n", "120"),
+        (
+            "v1_hello.obs",
+            "action main():\n    show(\"Welcome to OBSTACLE v1.0\")\n",
+            "Welcome to OBSTACLE v1.0",
+        ),
+        (
+            "v1_decls.obs",
+            "store username: Text = \"Nirexion\"\nchange health: Float32 = 100.0\nseal MAX_LEVEL = 99\nchange health = health - 10.0\nshow(username)\nshow(health)\nshow(MAX_LEVEL)\n",
+            "Nirexion\n90.0\n99",
+        ),
+        (
+            "v1_actions.obs",
+            "action calculate(a: Float32, b: Float32) -> Float32:\n    return a + b\naction main():\n    store result = calculate(10.0, 20.0)\n    show(result)\n",
+            "30.0",
+        ),
+        (
+            "legacy_fact.obs",
+            "fn fact(n: Int) -> Int:\n    if n <= 1:\n        return 1\n    return n * fact(n - 1)\nprint(fact(5))\n",
+            "120",
+        ),
     ];
     for (name, src, expected) in &checks {
         match compile_and_execute(src, name, None) {
             Ok((_, exec)) if exec.stdout.trim() == *expected => {
-                println!("[PASS] {} -> {}", name, expected);
+                println!("[PASS] {} -> {}", name, expected.replace('\n', " | "));
             }
             Ok((_, exec)) => {
-                eprintln!("[FAIL] {}: expected '{}', got '{}'", name, expected, exec.stdout);
+                eprintln!(
+                    "[FAIL] {}: expected '{}', got '{}'",
+                    name, expected, exec.stdout
+                );
                 return ExitCode::from(1);
             }
             Err((_, d)) => {
@@ -377,7 +477,7 @@ fn run_builtin_verification_suite() -> ExitCode {
         }
     }
     println!(
-        "[OK] All {} native Rust compiler + C++20 OBIR VM verification tests passed.",
+        "[OK] All {} OBSTACLE v1.0 native Rust compiler + C++20 OBIR VM verification tests passed.",
         checks.len()
     );
     ExitCode::SUCCESS
@@ -415,8 +515,15 @@ fn handle_debug(args: &[String]) -> ExitCode {
 
     match compile_and_execute(&src, &bname, base_dir) {
         Ok((bundle, exec)) => {
-            println!("=== OBSTACLE Native OBIR Debugger (Rust + C++20 VM): {} ===", bname);
-            println!("Loaded {} OBIR instructions ({} functions)", bundle.obir.instructions.len(), bundle.obir.functions.len());
+            println!(
+                "=== OBSTACLE Native OBIR Debugger (Rust + C++20 VM): {} ===",
+                bname
+            );
+            println!(
+                "Loaded {} OBIR instructions ({} functions)",
+                bundle.obir.instructions.len(),
+                bundle.obir.functions.len()
+            );
             for raw_cmd in script_cmd.split(';') {
                 let cmd = raw_cmd.trim();
                 if cmd.is_empty() {
@@ -453,4 +560,3 @@ fn handle_debug(args: &[String]) -> ExitCode {
         }
     }
 }
-
