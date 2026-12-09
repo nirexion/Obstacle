@@ -5,6 +5,10 @@
   "version": "0.1.1",
   "description": "Official OBSTACLE (.obs & .obir) Language Support: syntax highlighting, LSP diagnostics, autocomplete, hover, go-to-definition, formatter (obs fmt), OBIR debugger, and integrated terminal execution.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nirexion/Obstacle.git"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },

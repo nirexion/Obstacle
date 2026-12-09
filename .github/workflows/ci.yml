@@ -28,7 +28,7 @@ jobs:
 
       - name: Install Python test dependencies
         run: |
-          python3 -m pip install --upgrade pip setuptools wheel
+          python3 -m pip install --upgrade pip setuptools wheel build
           python3 -m pip install -r Obstacle/requirements.txt
 
       - name: Run Python compiler, OBIR, LSP, VS Code extension, formatter, debugger & module tests
@@ -88,6 +88,29 @@ jobs:
           npx --yes tsx --test src/obstacle/compiler.test.ts
           npm run build
 
+      - name: Build Python sdist and wheel distributions (after vite build clears dist/)
+        run: |
+          mkdir -p dist/releases
+          python -m build --sdist --wheel --outdir dist/releases Obstacle
+          python3 Obstacle/install_obstacle.py --artifacts-only --build-artifacts dist/releases
+          if [ -f dist/releases/obstacle_lang-0.1.0.tar.gz ] && [ ! -f dist/releases/obstacle-lang-0.1.0.tar.gz ]; then
+            cp dist/releases/obstacle_lang-0.1.0.tar.gz dist/releases/obstacle-lang-0.1.0.tar.gz
+          fi
+
+      - name: Compile VS Code extension TypeScript and package VSIX
+        run: |
+          ./node_modules/.bin/tsc -p Obstacle/editors/vscode/tsconfig.json
+          test -f Obstacle/editors/vscode/out/extension.js
+          cd Obstacle/editors/vscode
+          npx --yes @vscode/vsce package --no-dependencies -o ../../../dist/releases/obstacle-language-0.1.1.vsix
+
+      - name: Verify release distribution and VSIX files exist before upload
+        run: |
+          test -f dist/releases/obstacle-lang-0.1.0.tar.gz
+          test -f dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+          test -f dist/releases/obstacle-language-0.1.1.vsix
+          ls -lh dist/releases/
+
       - name: Upload release distribution artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -95,4 +118,6 @@ jobs:
           path: |
             dist/releases/obstacle-lang-0.1.0.tar.gz
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+            dist/releases/obstacle-language-0.1.1.vsix
           if-no-files-found: error
+

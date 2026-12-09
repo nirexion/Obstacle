@@ -41,6 +41,19 @@ python3 "${OBSTACLE_DIR}/install_obstacle.py" \
   --prefix "${PREFIX}" \
   --build-artifacts "${BUILD_ARTIFACTS}"
 
+# If PEP 517 `build` package is available, also run standard `python3 -m build`
+if python3 -c "import build" >/dev/null 2>&1; then
+  echo "==> Building standard PEP 517 sdist and wheel via python3 -m build..."
+  python3 -m build --sdist --wheel --outdir "${BUILD_ARTIFACTS}" "${OBSTACLE_DIR}"
+  if [[ -f "${BUILD_ARTIFACTS}/obstacle_lang-0.1.0.tar.gz" && ! -f "${BUILD_ARTIFACTS}/obstacle-lang-0.1.0.tar.gz" ]]; then
+    cp "${BUILD_ARTIFACTS}/obstacle_lang-0.1.0.tar.gz" "${BUILD_ARTIFACTS}/obstacle-lang-0.1.0.tar.gz"
+  fi
+fi
+
+test -f "${BUILD_ARTIFACTS}/obstacle-lang-0.1.0.tar.gz"
+test -f "${BUILD_ARTIFACTS}/obstacle_lang-0.1.0-py3-none-any.whl"
+
 echo "==> Verifying installed obs executable in isolated environment (PYTHONPATH='')..."
 PYTHONPATH="" "${PREFIX}/bin/obs" --version
 echo "==> Installation complete. Ensure ${PREFIX}/bin is on your PATH."
+

@@ -206,7 +206,12 @@ def build_release_artifacts(source_root: Path, output_dir: Path) -> tuple[Path, 
         record_rows.append(f"{record_arc},,")
         whl.writestr(record_arc, ("\n".join(record_rows) + "\n").encode("utf-8"))
 
+    normalized_sdist_path = output_dir / f"{DIST_NAME}-{VERSION}.tar.gz"
+    if not normalized_sdist_path.exists():
+        shutil.copy2(sdist_path, normalized_sdist_path)
+
     return sdist_path, wheel_path
+
 
 
 def main(argv: list[str] | None = None) -> int:

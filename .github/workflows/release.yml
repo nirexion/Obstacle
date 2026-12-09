@@ -22,9 +22,34 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build sdist and wheel release artifacts
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Python sdist and wheel release artifacts
         run: |
+          python3 -m pip install --upgrade pip setuptools wheel build
+          mkdir -p dist/releases
+          python -m build --sdist --wheel --outdir dist/releases Obstacle
           bash scripts/install.sh --prefix /tmp/obs-release-env --artifacts-dir dist/releases
+          if [ -f dist/releases/obstacle_lang-0.1.0.tar.gz ] && [ ! -f dist/releases/obstacle-lang-0.1.0.tar.gz ]; then
+            cp dist/releases/obstacle_lang-0.1.0.tar.gz dist/releases/obstacle-lang-0.1.0.tar.gz
+          fi
+
+      - name: Compile VS Code extension TypeScript and package VSIX
+        run: |
+          npm ci
+          ./node_modules/.bin/tsc -p Obstacle/editors/vscode/tsconfig.json
+          test -f Obstacle/editors/vscode/out/extension.js
+          cd Obstacle/editors/vscode
+          npx --yes @vscode/vsce package --no-dependencies -o ../../../dist/releases/obstacle-language-0.1.1.vsix
+
+      - name: Verify release distributions and VSIX exist
+        run: |
+          test -f dist/releases/obstacle-lang-0.1.0.tar.gz
+          test -f dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+          test -f dist/releases/obstacle-language-0.1.1.vsix
           ls -lh dist/releases/
 
       - name: Verify wheel installation in a clean Python virtual environment
@@ -42,4 +67,16 @@ jobs:
           path: |
             dist/releases/obstacle-lang-0.1.0.tar.gz
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+            dist/releases/obstacle-language-0.1.1.vsix
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/releases/obstacle-lang-0.1.0.tar.gz
+            dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+            dist/releases/obstacle-language-0.1.1.vsix
+
