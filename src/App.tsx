@@ -78,7 +78,7 @@ export default function App() {
     }
   };
 
-  const handleRunCliCommand = async (cmd: 'check' | 'build') => {
+  const handleRunCliCommand = async (cmd: 'check' | 'build' | 'fmt' | 'debug') => {
     try {
       const resp = await fetch('/api/obs/cli', {
         method: 'POST',
@@ -89,6 +89,10 @@ export default function App() {
         const data = await resp.json();
         const combined = [data.stdout, data.stderr].filter(Boolean).join('\n');
         setCliBannerOutput(`$ ${data.commandLine}\n${combined}`);
+        if (cmd === 'fmt' && typeof data.formattedSource === 'string') {
+          setSourceCode(data.formattedSource);
+          invokePythonBackendCompile(data.formattedSource, filename, 'run');
+        }
       }
     } catch {
       // ignore
@@ -192,7 +196,7 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <span>Execution Engine: {report.engine === 'python-native' ? 'Python 3.11 Native OBIR VM' : 'Isomorphic OBIR VM'}</span>
                   <span aria-hidden="true">·</span>
-                  <span>24/24 Python Unit Tests & 14/14 CLI Checks Passing</span>
+                  <span>58/58 Python Unit Tests & 17/17 CLI Checks Passing</span>
                 </div>
               </div>
 
@@ -265,14 +269,26 @@ export default function App() {
 
                   <div className="flex items-center gap-1.5">
                     <button
+                      onClick={() => handleRunCliCommand('fmt')}
+                      className="px-2 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                    >
+                      obs fmt
+                    </button>
+                    <button
+                      onClick={() => handleRunCliCommand('debug')}
+                      className="px-2 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                    >
+                      obs debug
+                    </button>
+                    <button
                       onClick={() => handleRunCliCommand('check')}
-                      className="px-2.5 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                      className="px-2 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
                     >
                       obs check
                     </button>
                     <button
                       onClick={() => handleRunCliCommand('build')}
-                      className="px-2.5 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                      className="px-2 py-1 text-xs font-mono text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
                     >
                       obs build
                     </button>

@@ -1,0 +1,92 @@
+{
+  "Module Entry Template": {
+    "prefix": "module",
+    "body": [
+      "module ${1:Main}",
+      "",
+      "fn main() -> Void:",
+      "    ${2:print(\"Hello from OBSTACLE\")}",
+      "",
+      "main()"
+    ],
+    "description": "Create an OBSTACLE module with a main() entry point"
+  },
+  "Import Module": {
+    "prefix": "import",
+    "body": [
+      "import ${1:module_name}"
+    ],
+    "description": "Import another OBSTACLE module"
+  },
+  "Function Declaration": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:compute}(${2:x}: ${3:Int}) -> ${4:Int}:",
+      "    return ${5:x}"
+    ],
+    "description": "Declare a statically typed OBSTACLE function"
+  },
+  "Custom Type Declaration": {
+    "prefix": "type",
+    "body": [
+      "type ${1:Record}:",
+      "    ${2:field}: ${3:Int}"
+    ],
+    "description": "Declare a composite custom type"
+  },
+  "Immutable Let Binding": {
+    "prefix": "let",
+    "body": [
+      "let ${1:name}: ${2:Int} = ${3:0}"
+    ],
+    "description": "Declare an immutable variable with let"
+  },
+  "Mutable Mut Binding": {
+    "prefix": "mut",
+    "body": [
+      "mut ${1:counter}: ${2:Int} = ${3:0}"
+    ],
+    "description": "Declare a mutable variable with mut"
+  },
+  "If Statement": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition}:",
+      "    ${2:print(\"True\")}"
+    ],
+    "description": "Conditional if block"
+  },
+  "If-Else Statement": {
+    "prefix": "ifelse",
+    "body": [
+      "if ${1:condition}:",
+      "    ${2:print(\"True\")}",
+      "else:",
+      "    ${3:print(\"False\")}"
+    ],
+    "description": "Conditional if/else block"
+  },
+  "For Range Loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:i} in range(${2:10}):",
+      "    ${3:print(i)}"
+    ],
+    "description": "Iterate over a numeric range"
+  },
+  "While Loop": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition}:",
+      "    ${2:# body}"
+    ],
+    "description": "While loop block"
+  },
+  "Tensor Declaration": {
+    "prefix": "tensor",
+    "body": [
+      "let ${1:weights}: Tensor = tensor([${2:1.0, 2.0, 3.0}])"
+    ],
+    "description": "Declare a first-class Tensor value"
+  }
+}

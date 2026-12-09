@@ -1,0 +1,181 @@
+{
+  "name": "obstacle-language",
+  "displayName": "OBSTACLE Language Support",
+  "publisher": "nirexion",
+  "version": "0.1.1",
+  "description": "Official OBSTACLE (.obs & .obir) Language Support: syntax highlighting, LSP diagnostics, autocomplete, hover, go-to-definition, formatter (obs fmt), OBIR debugger, and integrated terminal execution.",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Debuggers",
+    "Snippets"
+  ],
+  "keywords": [
+    "obstacle",
+    "obs",
+    "obir",
+    "nirexion",
+    "compiler",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:obstacle",
+    "onLanguage:obir",
+    "workspaceContains:**/*.obs"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "obstacle",
+        "aliases": [
+          "OBSTACLE",
+          "obstacle",
+          "obs"
+        ],
+        "extensions": [
+          ".obs"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "obir",
+        "aliases": [
+          "OBSTACLE Intermediate Representation",
+          "OBIR",
+          "obir"
+        ],
+        "extensions": [
+          ".obir"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "obstacle",
+        "scopeName": "source.obstacle",
+        "path": "./syntaxes/obstacle.tmLanguage.json"
+      },
+      {
+        "language": "obir",
+        "scopeName": "source.obir",
+        "path": "./syntaxes/obir.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "obstacle",
+        "path": "./snippets/obstacle.code-snippets"
+      }
+    ],
+    "commands": [
+      {
+        "command": "obstacle.runCurrentFile",
+        "title": "OBSTACLE: Run Current File (obs run)",
+        "category": "OBSTACLE",
+        "icon": "$(play)"
+      },
+      {
+        "command": "obstacle.buildCurrentFile",
+        "title": "OBSTACLE: Build Current File to OBIR (obs build)",
+        "category": "OBSTACLE",
+        "icon": "$(package)"
+      },
+      {
+        "command": "obstacle.checkCurrentFile",
+        "title": "OBSTACLE: Type-Check Current File (obs check)",
+        "category": "OBSTACLE",
+        "icon": "$(check)"
+      },
+      {
+        "command": "obstacle.formatCurrentFile",
+        "title": "OBSTACLE: Format Current File (obs fmt)",
+        "category": "OBSTACLE",
+        "icon": "$(symbol-keyword)"
+      },
+      {
+        "command": "obstacle.debugCurrentFile",
+        "title": "OBSTACLE: Debug Current File in OBIR Debugger (obs debug)",
+        "category": "OBSTACLE",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "obstacle.restartLanguageServer",
+        "title": "OBSTACLE: Restart Language Server (obs lsp)",
+        "category": "OBSTACLE",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "when": "resourceLangId == obstacle || resourceLangId == obir",
+          "command": "obstacle.runCurrentFile",
+          "group": "navigation@1"
+        },
+        {
+          "when": "resourceLangId == obstacle",
+          "command": "obstacle.buildCurrentFile",
+          "group": "navigation@2"
+        },
+        {
+          "when": "resourceLangId == obstacle",
+          "command": "obstacle.debugCurrentFile",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "obstacle.runCurrentFile",
+        "key": "ctrl+shift+r",
+        "mac": "cmd+shift+r",
+        "when": "editorTextFocus && resourceLangId == obstacle"
+      },
+      {
+        "command": "obstacle.buildCurrentFile",
+        "key": "ctrl+shift+b",
+        "mac": "cmd+shift+b",
+        "when": "editorTextFocus && resourceLangId == obstacle"
+      }
+    ],
+    "configuration": {
+      "title": "OBSTACLE Language Support",
+      "properties": {
+        "obstacle.executablePath": {
+          "type": "string",
+          "default": "obs",
+          "description": "Path to the installed `obs` CLI executable."
+        },
+        "obstacle.lsp.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the OBSTACLE Language Server (`obs lsp`) for real-time diagnostics, autocomplete, hover, and navigation."
+        },
+        "obstacle.formatOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically format `.obs` files on save using `obs fmt`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.6.0"
+  }
+}

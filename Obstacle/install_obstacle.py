@@ -29,14 +29,17 @@ PACKAGES = [
     "compiler.parser",
     "compiler.semantic",
     "compiler.ir",
+    "compiler.formatter",
+    "compiler.modules",
     "runtime",
+    "lsp",
     "cli",
 ]
 
 METADATA_CONTENT = f"""Metadata-Version: 2.1
 Name: {PACKAGE_NAME}
 Version: {VERSION}
-Summary: OBSTACLE Generation 1 Programming Language Compiler, Static Type Checker, and OBIR Virtual Machine
+Summary: OBSTACLE Generation 1.1 Programming Language Compiler, Static Type Checker, OBIR VM, Formatter, Debugger & LSP
 License: Apache-2.0
 Requires-Python: >=3.10
 """
@@ -60,7 +63,7 @@ def _sha256_b64(data: bytes) -> str:
 def collect_package_files(source_root: Path) -> list[tuple[Path, str]]:
     """Return list of (absolute_path, relative_posix_path) for package source files."""
     collected: list[tuple[Path, str]] = []
-    for pkg in ("compiler", "runtime", "cli", "tests", "examples"):
+    for pkg in ("compiler", "runtime", "lsp", "cli", "tests", "examples", "editors"):
         pkg_dir = source_root / pkg
         if not pkg_dir.exists():
             continue
@@ -183,7 +186,7 @@ def build_release_artifacts(source_root: Path, output_dir: Path) -> tuple[Path, 
     with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as whl:
         for abs_path, rel_posix in collect_package_files(source_root):
             # Only include runtime packages in wheel
-            if not rel_posix.startswith(("compiler/", "runtime/", "cli/")):
+            if not rel_posix.startswith(("compiler/", "runtime/", "lsp/", "cli/")):
                 continue
             data = abs_path.read_bytes()
             whl.writestr(rel_posix, data)

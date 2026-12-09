@@ -1,0 +1,11 @@
+module MathUtils
+
+type LinearLayer:
+    weight: Int
+    bias: Int
+
+fn apply_layer(layer: LinearLayer, x: Int) -> Int:
+    return layer.weight * x + layer.bias
+
+fn cube(n: Int) -> Int:
+    return n * n * n

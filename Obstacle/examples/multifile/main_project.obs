@@ -1,0 +1,12 @@
+module MainProject
+
+import math_utils
+
+fn main() -> Void:
+    let layer: LinearLayer = LinearLayer(4, 10)
+    let out1: Int = apply_layer(layer, 5)
+    let out2: Int = math_utils.cube(3)
+    print("Layer output: " + str(out1))
+    print("Cube output: " + str(out2))
+
+main()

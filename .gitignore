@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+.playwright-cli/
+.aistudio/
+__pycache__/
+*.pyc
+
+

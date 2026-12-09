@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "OBIR",
+  "scopeName": "source.obir",
+  "patterns": [
+    {
+      "name": "comment.line.semicolon.obir",
+      "match": ";.*$"
+    },
+    {
+      "name": "entity.name.label.obir",
+      "match": "^\\s*[A-Za-z0-9_\\.\\(\\),:% ->]+:"
+    },
+    {
+      "name": "keyword.control.opcode.obir",
+      "match": "\\b(LABEL|JUMP|BRANCH_FALSE|BRANCH_TRUE|PUSH_SCOPE|POP_SCOPE|RET_VOID|RET|HALT|END_FN|NOOP|CONST_INT|CONST_FLOAT|CONST_STR|CONST_BOOL|COPY|LET_BIND|MUT_ALLOC|LOAD|STORE|TENSOR_NEW|ITER_LEN|UNARY_OP|ADD|SUB|MUL|DIV|MOD|POW|MATMUL|CMP_EQ|CMP_NEQ|CMP_LT|CMP_LTE|CMP_GT|CMP_GTE|GET_FIELD|SET_FIELD|INDEX_GET|INDEX_SET|LIST_NEW|DEF_TYPE|CALL)\\b"
+    },
+    {
+      "name": "variable.other.register.obir",
+      "match": "%[A-Za-z0-9_]+"
+    },
+    {
+      "name": "support.type.obir",
+      "match": "\\b(Int|Float64|Bool|String|Void|List|Tensor|Type|Module|Any|Auto)\\b"
+    }
+  ]
+}

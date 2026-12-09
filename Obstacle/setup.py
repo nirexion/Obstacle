@@ -12,7 +12,10 @@ setup(
         "compiler.parser",
         "compiler.semantic",
         "compiler.ir",
+        "compiler.formatter",
+        "compiler.modules",
         "runtime",
+        "lsp",
         "cli",
     ],
     entry_points={

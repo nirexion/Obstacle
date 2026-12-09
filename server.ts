@@ -71,10 +71,10 @@ async function startServer() {
     }
   });
 
-  // POST /api/obs/cli: Execute an actual `obs` CLI command (`run`, `check`, `build`, `--version`, `--help`)
+  // POST /api/obs/cli: Execute an actual `obs` CLI command (`run`, `check`, `build`, `fmt`, `debug`, `inspect`, `test`, `--version`, `--help`)
   app.post('/api/obs/cli', async (req, res) => {
-    const { command, file, source } = req.body || {};
-    const allowedCommands = new Set(['run', 'check', 'build', 'inspect', 'test', '--version', '--help']);
+    const { command, file, source, debugCommands } = req.body || {};
+    const allowedCommands = new Set(['run', 'check', 'build', 'fmt', 'debug', 'inspect', 'test', '--version', '--help']);
     if (!allowedCommands.has(command)) {
       res.status(400).json({ error: `Unsupported CLI command: ${command}` });
       return;
@@ -89,25 +89,33 @@ async function startServer() {
       return;
     }
 
-    // If source is provided, run in a temporary workspace so `obs build` can write `<file>.obir`
+    // If source is provided, run in a temporary workspace
     const safeName = path.basename(String(file || 'hello.obs')).replace(/[^a-zA-Z0-9._-]/g, '_');
     if (typeof source === 'string') {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'obs-cli-'));
       const tmpFile = path.join(tmpDir, safeName);
       try {
         fs.writeFileSync(tmpFile, source, 'utf-8');
-        const cliRes = await invokePythonObsCli([command, tmpFile]);
+        const cliArgs =
+          command === 'debug'
+            ? ['debug', tmpFile, '-c', typeof debugCommands === 'string' ? debugCommands : 's; s; vars; bt; c']
+            : [command, tmpFile];
+        const cliRes = await invokePythonObsCli(cliArgs);
         let artifactText: string | null = null;
+        let formattedSource: string | null = null;
         if (command === 'build') {
           const obirPath = tmpFile.replace(/\.obs$/, '.obir');
           if (fs.existsSync(obirPath)) {
             artifactText = fs.readFileSync(obirPath, 'utf-8');
           }
+        } else if (command === 'fmt' && cliRes.exitCode === 0) {
+          formattedSource = fs.readFileSync(tmpFile, 'utf-8');
         }
         res.json({
-          commandLine: `obs ${command} ${safeName}`,
+          commandLine: command === 'debug' ? `obs debug ${safeName} -c "s; s; vars; bt; c"` : `obs ${command} ${safeName}`,
           ...cliRes,
           artifactText,
+          formattedSource,
         });
       } finally {
         try {
@@ -248,6 +256,30 @@ async function startServer() {
         args: ['--version'],
         expectedExitCode: 0,
         expectedSubstring: 'OBSTACLE Compiler (obs) v0.1.0',
+      },
+      {
+        id: 'cli-multifile',
+        category: '12. Multi-File Module System (import math_utils)',
+        command: 'obs run Obstacle/examples/multifile/main_project.obs',
+        args: ['run', path.join(OBSTACLE_DIR, 'examples/multifile/main_project.obs')],
+        expectedExitCode: 0,
+        expectedSubstring: 'Layer output: 30\nCube output: 27',
+      },
+      {
+        id: 'cli-fmt-check',
+        category: '13. Canonical Formatter (obs fmt --check)',
+        command: 'obs fmt --check Obstacle/examples/multifile/main_project.obs',
+        args: ['fmt', '--check', path.join(OBSTACLE_DIR, 'examples/multifile/main_project.obs')],
+        expectedExitCode: 0,
+        expectedSubstring: '[FormatOK]',
+      },
+      {
+        id: 'cli-debug',
+        category: '14. OBIR-Level Debugger (obs debug)',
+        command: 'obs debug Obstacle/examples/factorial.obs -c "b 5; c; bt; d; c"',
+        args: ['debug', path.join(OBSTACLE_DIR, 'examples/factorial.obs'), '-c', 'b 5; c; bt; d; c'],
+        expectedExitCode: 0,
+        expectedSubstring: '[DEBUG TERMINATED]',
       },
     ];
 

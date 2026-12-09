@@ -1,0 +1,173 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "OBSTACLE",
+  "scopeName": "source.obstacle",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#builtins" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#operators" },
+    { "include": "#function-calls" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.obstacle",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.obstacle",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.obstacle",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.obstacle",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.obstacle",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(module)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.module.obstacle" },
+            "2": { "name": "entity.name.namespace.obstacle" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_\\.]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.obstacle" },
+            "2": { "name": "entity.name.namespace.obstacle" }
+          }
+        },
+        {
+          "match": "\\b(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.obstacle" },
+            "2": { "name": "entity.name.function.obstacle" }
+          }
+        },
+        {
+          "match": "\\b(type|struct|model)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.obstacle" },
+            "2": { "name": "entity.name.type.obstacle" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.flow.obstacle",
+          "match": "\\b(if|elif|else|for|in|while|return|break|continue|match|async|await)\\b"
+        },
+        {
+          "name": "storage.modifier.mutability.obstacle",
+          "match": "\\b(let|mut)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.obstacle",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "keyword.other.declaration.obstacle",
+          "match": "\\b(module|import|fn|type|struct|enum|trait|tensor|grad)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.obstacle",
+          "match": "\\b(Int|Int8|Int16|Int32|Int64|Float|Float16|Float32|Float64|Bool|String|Char|Byte|Void|Any)\\b"
+        },
+        {
+          "name": "support.type.collection.obstacle",
+          "match": "\\b(List|Array|Map|Set|Tuple|Optional|Result|Tensor)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.obstacle",
+          "match": "\\b(print|range|len|str|int|float|abs|sum|min|max|tensor)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.obstacle",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.obstacle",
+          "match": "\\b\\d+\\.\\d+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.obstacle",
+          "match": "\\b\\d+\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.obstacle",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.comparison.obstacle",
+          "match": "(==|!=|<=|>=|<|>)"
+        },
+        {
+          "name": "keyword.operator.assignment.obstacle",
+          "match": "(\\+=|-=|\\*=|/=|=)"
+        },
+        {
+          "name": "keyword.operator.arithmetic.obstacle",
+          "match": "(\\*\\*|\\+|-|\\*|/|%|@)"
+        }
+      ]
+    },
+    "function-calls": {
+      "patterns": [
+        {
+          "name": "entity.name.function.call.obstacle",
+          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\b(?=\\s*\\()"
+        }
+      ]
+    }
+  }
+}

@@ -7,6 +7,7 @@ from compiler.parser.ast_nodes import (
     ASTNode,
     Program,
     ModuleDecl,
+    ImportDecl,
     Param,
     FnDecl,
     FieldDecl,
@@ -144,11 +145,42 @@ class Parser:
         )
 
     def _parse_top_level_stmt(self) -> ASTNode:
+        if self._check(TokenType.IMPORT):
+            return self._parse_import_decl()
         if self._check(TokenType.FN):
             return self._parse_fn_decl()
-        if self._check(TokenType.TYPE):
+        if self._check(TokenType.TYPE, TokenType.STRUCT):
             return self._parse_type_decl()
         return self._parse_statement()
+
+    def _parse_import_decl(self) -> ImportDecl:
+        imp_tok = self._expect(TokenType.IMPORT, "Expected 'import' keyword")
+        if self._check(TokenType.STRING_LITERAL):
+            str_tok = self._advance()
+            mod_path = str(str_tok.literal).strip()
+            if not mod_path:
+                raise ParseError(
+                    "Import path cannot be empty",
+                    line=str_tok.line,
+                    column=str_tok.column,
+                    source_line=self._source_line(str_tok.line),
+                    filename=self.filename,
+                )
+        else:
+            first_tok = self._expect_identifier_or_type("Expected module name after 'import'")
+            parts = [first_tok.lexeme]
+            while self._match(TokenType.DOT):
+                part_tok = self._expect_identifier_or_type("Expected identifier after '.' in import path")
+                parts.append(part_tok.lexeme)
+            mod_path = ".".join(parts)
+
+        self._expect_statement_end("Expected newline after import declaration")
+        return ImportDecl(
+            line=imp_tok.line,
+            column=imp_tok.column,
+            module_path=mod_path,
+            alias=mod_path.split(".")[-1].replace(".obs", ""),
+        )
 
     def _parse_type_expr(self) -> str:
         base_tok = self._expect_identifier_or_type("Expected type annotation")
@@ -201,7 +233,7 @@ class Parser:
         )
 
     def _parse_type_decl(self) -> TypeDecl:
-        type_tok = self._expect(TokenType.TYPE, "Expected 'type'")
+        type_tok = self._advance() if self._check(TokenType.TYPE, TokenType.STRUCT) else self._expect(TokenType.TYPE, "Expected 'type' or 'struct'")
         name_tok = self._expect_identifier_or_type("Expected custom type name after 'type'")
         self._expect(TokenType.COLON, "Expected ':' after custom type name")
         self._expect(TokenType.NEWLINE, "Expected newline after type header")

@@ -22,6 +22,21 @@ class ModuleDecl(ASTNode):
 
 
 @dataclass
+class ImportDecl(ASTNode):
+    module_path: str
+    alias: Optional[str] = None
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "ImportDecl",
+            "module_path": self.module_path,
+            "alias": self.alias,
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
 class Param:
     name: str
     type_annotation: str

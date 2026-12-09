@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  verify-compiler-and-workbench:
-    name: Verify Python Compiler, OBIR VM & TypeScript Workbench
+  verify-compiler-and-toolchain:
+    name: Verify Python Compiler, OBIR VM, LSP, Formatter, Debugger, Modules & Workbench
     runs-on: ubuntu-latest
 
     steps:
@@ -31,7 +31,7 @@ jobs:
           python3 -m pip install --upgrade pip setuptools wheel
           python3 -m pip install -r Obstacle/requirements.txt
 
-      - name: Run Python compiler and OBIR reliability unit tests
+      - name: Run Python compiler, OBIR, LSP, VS Code extension, formatter, debugger & module tests
         run: |
           PYTHONPATH=Obstacle python3 -m unittest discover -s Obstacle/tests -p "test_*.py" -v
           PYTHONPATH=Obstacle pytest Obstacle/tests -v
@@ -45,7 +45,7 @@ jobs:
           PYTHONPATH="" obs --help
           PYTHONPATH="" obs test
 
-      - name: Run end-to-end .obs example programs via installed obs CLI
+      - name: Run end-to-end single-file and multi-file .obs programs via installed obs CLI
         run: |
           export PATH="/tmp/obs-ci-env/bin:$PATH"
           for prog in hello.obs acceptance_sum.obs factorial.obs loops.obs variables_reassignment.obs arithmetic_precedence.obs conditionals.obs nested_blocks.obs; do
@@ -53,6 +53,16 @@ jobs:
             PYTHONPATH="" obs check "Obstacle/examples/${prog}"
             PYTHONPATH="" obs run "Obstacle/examples/${prog}"
           done
+          echo "==> Verifying Multi-File Project (Obstacle/examples/multifile/main_project.obs)"
+          PYTHONPATH="" obs check Obstacle/examples/multifile/main_project.obs
+          PYTHONPATH="" obs run Obstacle/examples/multifile/main_project.obs
+
+      - name: Verify Formatter (obs fmt & obs fmt --check) and OBIR Debugger (obs debug)
+        run: |
+          export PATH="/tmp/obs-ci-env/bin:$PATH"
+          PYTHONPATH="" obs fmt --check Obstacle/examples/multifile/main_project.obs
+          PYTHONPATH="" obs fmt --check Obstacle/examples/multifile/math_utils.obs
+          PYTHONPATH="" obs debug Obstacle/examples/factorial.obs -c "b 5; c; vars; bt; s; c"
 
       - name: Validate OBIR build, execution, and malformed OBIR rejection
         run: |
@@ -66,8 +76,7 @@ jobs:
             out_ir="$(PYTHONPATH="" obs run "${obir_out}")"
             test "${out_src}" = "${out_ir}"
           done
-          # Verify malformed OBIR is rejected safely with exit code 1
-          printf '# OBIR v0.1.0\n# --- OBIR JSON PAYLOAD ---\n# {"obir_version":"0.1.0","module":"Bad","functions":[],"instructions":[{"op":"INVALID","dst":null,"args":[],"line":1,"column":1}]}\n' > /tmp/obir-verify/malformed.obir
+          printf '; OBIR v0.1.0\n; --- OBIR_JSON_PAYLOAD ---\n{"obir_version":"0.1.0","name":"Bad","types":{},"functions":{},"entry_instructions":[{"opcode":"INVALID","dest":null,"operands":[],"line":1,"column":1}]}\n' > /tmp/obir-verify/malformed.obir
           if PYTHONPATH="" obs run /tmp/obir-verify/malformed.obir 2>/dev/null; then
             echo "ERROR: malformed.obir should have been rejected" >&2
             exit 1
