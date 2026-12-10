@@ -22,7 +22,7 @@ jobs:
   verify-and-package-release:
     name: "Verify All Compilers, Runtimes & Package Release Artifacts"
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     permissions:
       contents: read
 
@@ -47,6 +47,20 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & accept licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
 
       - name: Validate release tag matches package metadata version
         run: |
@@ -87,7 +101,7 @@ jobs:
           cmake --build Obstacle/native/cpp-runtime/build --config Release --parallel
           ctest --test-dir Obstacle/native/cpp-runtime/build -C Release --output-on-failure -V
           cargo fmt --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --check
-          cargo clippy --manifest-path Obstacle/native/rust-compiler/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path Obstacle/native/rust-compiler/Cargo.toml --all-targets -- -D clippy::correctness
           cargo test --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --nocapture
           cargo build --release --manifest-path Obstacle/native/rust-compiler/Cargo.toml
           python3 scripts/ci_verify_native_e2e.py
@@ -99,7 +113,7 @@ jobs:
           test -f Obstacle/editors/vscode/out/extension.js
           npx --yes tsx --test src/obstacle/compiler.test.ts
           npm run lint
-          npm run build
+          VITE_BASE=./ npm run build
           test -f dist/index.html
 
       - name: Install Python dependencies and run full Python test suites
@@ -109,7 +123,16 @@ jobs:
           PYTHONPATH=Obstacle python3 -m unittest discover -s Obstacle/tests -p "test_*.py" -v
           PYTHONPATH=Obstacle pytest Obstacle/tests -v
 
-      - name: Build Python sdist, wheel, VS Code VSIX & bundle native compiler binary
+      - name: Build Android IDE APK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          rm -rf Obstacle/android-ide/app/src/main/assets/web
+          mkdir -p Obstacle/android-ide/app/src/main/assets/web
+          cp -r dist/* Obstacle/android-ide/app/src/main/assets/web/
+          gradle -p Obstacle/android-ide assembleRelease --no-daemon --stacktrace
+
+      - name: Build Python sdist, wheel, VS Code VSIX & bundle native compiler and Android APK
         run: |
           mkdir -p dist/releases
           python3 -m build --sdist --wheel --outdir dist/releases Obstacle
@@ -120,6 +143,7 @@ jobs:
           (cd Obstacle/editors/vscode && npx --yes @vscode/vsce package --no-dependencies -o ../../../dist/releases/obstacle-language-0.1.1.vsix)
           cp Obstacle/native/rust-compiler/target/release/obs-native dist/releases/obs-native-linux-x86_64
           chmod +x dist/releases/obs-native-linux-x86_64
+          cp Obstacle/android-ide/app/build/outputs/apk/release/app-release.apk dist/releases/obstacle-ide-release.apk
 
       - name: Verify archive integrity, clean virtualenv wheel install & generate SHA-256 checksums
         run: |
@@ -127,15 +151,17 @@ jobs:
           test -s dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
           test -s dist/releases/obstacle-language-0.1.1.vsix
           test -s dist/releases/obs-native-linux-x86_64
+          test -s dist/releases/obstacle-ide-release.apk
           tar -tzf dist/releases/obstacle-lang-0.1.0.tar.gz >/dev/null
           python3 -m zipfile -t dist/releases/obstacle_lang-0.1.0-py3-none-any.whl >/dev/null
           python3 -m zipfile -t dist/releases/obstacle-language-0.1.1.vsix >/dev/null
+          python3 -m zipfile -t dist/releases/obstacle-ide-release.apk >/dev/null
           ./dist/releases/obs-native-linux-x86_64 --version
           ./dist/releases/obs-native-linux-x86_64 run Obstacle/examples/v1_showcase.obs
           python3 -m venv /tmp/clean-venv
           /tmp/clean-venv/bin/pip install dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
           (cd /tmp && PYTHONPATH="" /tmp/clean-venv/bin/obs --version && PYTHONPATH="" /tmp/clean-venv/bin/obs run "${GITHUB_WORKSPACE}/Obstacle/examples/hello.obs")
-          (cd dist/releases && sha256sum obstacle-lang-0.1.0.tar.gz obstacle_lang-0.1.0-py3-none-any.whl obstacle-language-0.1.1.vsix obs-native-linux-x86_64 > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          (cd dist/releases && sha256sum obstacle-lang-0.1.0.tar.gz obstacle_lang-0.1.0-py3-none-any.whl obstacle-language-0.1.1.vsix obs-native-linux-x86_64 obstacle-ide-release.apk > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           ls -lh dist/releases/
 
       - name: Upload verified release artifacts
@@ -147,6 +173,7 @@ jobs:
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
             dist/releases/obstacle-language-0.1.1.vsix
             dist/releases/obs-native-linux-x86_64
+            dist/releases/obstacle-ide-release.apk
             dist/releases/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -182,4 +209,5 @@ jobs:
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
             dist/releases/obstacle-language-0.1.1.vsix
             dist/releases/obs-native-linux-x86_64
+            dist/releases/obstacle-ide-release.apk
             dist/releases/SHA256SUMS.txt

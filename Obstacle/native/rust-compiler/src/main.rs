@@ -230,8 +230,7 @@ fn handle_file_command(subcmd: &str, args: &[String]) -> ExitCode {
     let is_obir = filepath
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e == "obir")
-        .unwrap_or(false);
+        .is_some_and(|e| e == "obir");
 
     let raw_content = match fs::read_to_string(&filepath) {
         Ok(s) => s,

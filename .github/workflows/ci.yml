@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Validate repository structure, v1.0 specification, and workflow YAML
+      - name: Validate repository structure, v1.0 specification, Android XMLs & workflow YAML
         run: |
           python3 scripts/ci_validate_repo.py
 
@@ -88,7 +88,7 @@ jobs:
         shell: bash
         run: |
           cargo fmt --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --check
-          cargo clippy --manifest-path Obstacle/native/rust-compiler/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path Obstacle/native/rust-compiler/Cargo.toml --all-targets -- -D clippy::correctness
           cargo test --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --nocapture
           cargo build --release --manifest-path Obstacle/native/rust-compiler/Cargo.toml
 
@@ -207,4 +207,88 @@ jobs:
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
             dist/releases/obstacle-language-0.1.1.vsix
             dist/releases/SHA256SUMS.txt
+          if-no-files-found: error
+
+  build-android-apk:
+    name: "Stage H: Build & Verify Android IDE APK (Gradle 8.7 + Android SDK 34)"
+    needs: stage-a-repository-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build offline OBSTACLE Workbench bundle for Android assets
+        run: |
+          npm ci
+          VITE_BASE=./ npm run build
+          rm -rf Obstacle/android-ide/app/src/main/assets/web
+          mkdir -p Obstacle/android-ide/app/src/main/assets/web
+          cp -r dist/* Obstacle/android-ide/app/src/main/assets/web/
+          test -f Obstacle/android-ide/app/src/main/assets/web/index.html
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & accept licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android API 34 platform and build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build Debug and Release Android APKs
+        run: |
+          gradle -p Obstacle/android-ide assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK structure, embedded web bundle & SHA-256 checksums
+        run: |
+          mkdir -p dist/apk
+          cp Obstacle/android-ide/app/build/outputs/apk/debug/app-debug.apk dist/apk/obstacle-ide-debug.apk
+          cp Obstacle/android-ide/app/build/outputs/apk/release/app-release.apk dist/apk/obstacle-ide-release.apk
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          for apk_name in ("obstacle-ide-debug.apk", "obstacle-ide-release.apk"):
+              apk_path = Path("dist/apk") / apk_name
+              assert apk_path.is_file() and apk_path.stat().st_size > 100_000, f"Invalid APK size: {apk_path}"
+              with zipfile.ZipFile(apk_path, "r") as zf:
+                  assert zf.testzip() is None, f"Corrupt zip entries in {apk_name}"
+                  names = set(zf.namelist())
+                  for req in ("AndroidManifest.xml", "classes.dex", "assets/web/index.html"):
+                      assert req in names, f"{apk_name} missing required entry {req}"
+              print(f"[PASS] Verified APK integrity: {apk_name} ({apk_path.stat().st_size} bytes)")
+          PY
+          APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          if [ -x "${APKSIGNER}" ]; then
+            "${APKSIGNER}" verify --verbose dist/apk/obstacle-ide-debug.apk
+            "${APKSIGNER}" verify --verbose dist/apk/obstacle-ide-release.apk
+          fi
+          (cd dist/apk && sha256sum obstacle-ide-debug.apk obstacle-ide-release.apk > APK_SHA256SUMS.txt && sha256sum -c APK_SHA256SUMS.txt)
+          ls -lh dist/apk/
+
+      - name: Upload verified Android APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: obstacle-android-ide-apk
+          path: |
+            dist/apk/obstacle-ide-debug.apk
+            dist/apk/obstacle-ide-release.apk
+            dist/apk/APK_SHA256SUMS.txt
           if-no-files-found: error

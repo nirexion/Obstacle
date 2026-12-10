@@ -20,6 +20,7 @@ REQUIRED_FILES = [
     "scripts/install.sh",
     ".github/workflows/ci.yml",
     ".github/workflows/release.yml",
+    ".github/workflows/android-apk.yml",
     "Obstacle/pyproject.toml",
     "Obstacle/requirements.txt",
     "Obstacle/install_obstacle.py",
@@ -53,6 +54,16 @@ REQUIRED_FILES = [
     "Obstacle/editors/vscode/package.json",
     "Obstacle/editors/vscode/tsconfig.json",
     "Obstacle/editors/vscode/src/extension.ts",
+    "Obstacle/android-ide/settings.gradle",
+    "Obstacle/android-ide/gradle.properties",
+    "Obstacle/android-ide/build.gradle",
+    "Obstacle/android-ide/app/build.gradle",
+    "Obstacle/android-ide/app/proguard-rules.pro",
+    "Obstacle/android-ide/app/src/main/AndroidManifest.xml",
+    "Obstacle/android-ide/app/src/main/java/com/nirexion/obstacle/ide/MainActivity.java",
+    "Obstacle/android-ide/app/src/main/res/values/strings.xml",
+    "Obstacle/android-ide/app/src/main/res/values/themes.xml",
+    "Obstacle/android-ide/app/src/main/res/drawable/ic_launcher.xml",
 ]
 
 REQUIRED_STDLIB_MODULES = [
@@ -80,6 +91,8 @@ def validate_workflow_yaml(path: Path) -> None:
 
 
 def main() -> int:
+    import xml.etree.ElementTree as ET
+
     print("==> [Stage A] Validating OBSTACLE repository structure & specifications...")
     missing: list[str] = []
     for rel in REQUIRED_FILES:
@@ -109,11 +122,20 @@ def main() -> int:
     json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
     json.loads((REPO_ROOT / "Obstacle" / "editors" / "vscode" / "package.json").read_text(encoding="utf-8"))
 
+    # Validate Android XML resources
+    for xml_rel in (
+        "Obstacle/android-ide/app/src/main/AndroidManifest.xml",
+        "Obstacle/android-ide/app/src/main/res/values/strings.xml",
+        "Obstacle/android-ide/app/src/main/res/values/themes.xml",
+        "Obstacle/android-ide/app/src/main/res/drawable/ic_launcher.xml",
+    ):
+        ET.parse(REPO_ROOT / xml_rel)
+
     # Validate workflow YAML files
-    for wf in (".github/workflows/ci.yml", ".github/workflows/release.yml"):
+    for wf in (".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/android-apk.yml"):
         validate_workflow_yaml(REPO_ROOT / wf)
 
-    print(f"[PASS] Stage A validated {len(REQUIRED_FILES)} required files, {len(REQUIRED_STDLIB_MODULES)} stdlib modules, and workflow YAML syntax.")
+    print(f"[PASS] Stage A validated {len(REQUIRED_FILES)} required files, {len(REQUIRED_STDLIB_MODULES)} stdlib modules, Android XMLs, and workflow YAML syntax.")
     return 0
 
 

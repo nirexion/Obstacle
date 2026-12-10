@@ -14,5 +14,10 @@ Obstacle/native/cpp-runtime/build/
 Obstacle/native/rust-compiler/target/
 Obstacle/native/build/
 Obstacle/editors/vscode/out/
+Obstacle/android-ide/.gradle/
+Obstacle/android-ide/build/
+Obstacle/android-ide/app/build/
+Obstacle/android-ide/app/src/main/assets/web/
+Obstacle/android-ide/local.properties
 bun.lock
 debug.keystore

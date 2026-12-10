@@ -12,7 +12,7 @@ impl Formatter {
         for stmt in &program.statements {
             Self::format_stmt(stmt, 0, &mut lines);
         }
-        while lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        while lines.last().is_some_and(|l| l.is_empty()) {
             lines.pop();
         }
         format!("{}\n", lines.join("\n"))
@@ -29,7 +29,7 @@ impl Formatter {
         for stmt in &program.statements {
             Self::format_stmt_mode(stmt, 0, &mut lines, true);
         }
-        while lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        while lines.last().is_some_and(|l| l.is_empty()) {
             lines.pop();
         }
         format!("{}\n", lines.join("\n"))
