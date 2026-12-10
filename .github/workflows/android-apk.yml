@@ -24,10 +24,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -42,21 +42,33 @@ jobs:
           test -f Obstacle/android-ide/app/src/main/assets/web/index.html
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK & accept licenses
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android API 34 platform and build-tools
+      - name: Configure Android SDK 34 & accept licenses
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "${SDK_ROOT}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "${GITHUB_ENV}"
+          SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "${SDKMANAGER}" ]; then
+            mkdir -p "${SDK_ROOT}/cmdline-tools"
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip
+            unzip -q -o /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
+            rm -rf "${SDK_ROOT}/cmdline-tools/latest"
+            mv /tmp/cmdline-tools-extract/cmdline-tools "${SDK_ROOT}/cmdline-tools/latest"
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "Using sdkmanager: ${SDKMANAGER}"
+          (yes || true) | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          test -f "${SDK_ROOT}/platforms/android-34/android.jar"
 
       - name: Set up Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.7"
 
@@ -68,7 +80,11 @@ jobs:
         run: |
           mkdir -p dist/apk
           cp Obstacle/android-ide/app/build/outputs/apk/debug/app-debug.apk dist/apk/obstacle-ide-debug.apk
-          cp Obstacle/android-ide/app/build/outputs/apk/release/app-release.apk dist/apk/obstacle-ide-release.apk
+          if [ -f Obstacle/android-ide/app/build/outputs/apk/release/app-release.apk ]; then
+            cp Obstacle/android-ide/app/build/outputs/apk/release/app-release.apk dist/apk/obstacle-ide-release.apk
+          else
+            cp Obstacle/android-ide/app/build/outputs/apk/release/app-release-unsigned.apk dist/apk/obstacle-ide-release.apk
+          fi
           python3 - <<'PY'
           import zipfile
           from pathlib import Path
@@ -91,7 +107,7 @@ jobs:
           ls -lh dist/apk/
 
       - name: Upload Android APK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: obstacle-android-ide-apk
           path: |
