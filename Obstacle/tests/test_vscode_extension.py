@@ -92,6 +92,24 @@ class TestVSCodeExtension(unittest.TestCase):
         ts_entry = self.ext_dir / "src" / "extension.ts"
         js_entry = self.ext_dir / "out" / "extension.js"
         self.assertTrue(ts_entry.is_file())
+        if not js_entry.is_file():
+            import subprocess
+            repo_root = self.ext_dir.parent.parent.parent
+            tsc_candidates = [
+                repo_root / "node_modules" / ".bin" / ("tsc.cmd" if __import__("os").name == "nt" else "tsc"),
+                "tsc",
+            ]
+            for tsc_bin in tsc_candidates:
+                if isinstance(tsc_bin, Path) and not tsc_bin.is_file():
+                    continue
+                res = subprocess.run(
+                    [str(tsc_bin), "-p", str(self.ext_dir / "tsconfig.json")],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                )
+                if res.returncode == 0 and js_entry.is_file():
+                    break
         self.assertTrue(js_entry.is_file())
         self.assertIn("obstacleLanguageServer", ts_entry.read_text(encoding="utf-8"))
         self.assertIn("obstacle.runCurrentFile", js_entry.read_text(encoding="utf-8"))

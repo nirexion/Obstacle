@@ -3,15 +3,28 @@ name: OBSTACLE Release Packaging
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Expected package version to verify (e.g. 0.1.0)"
+        required: false
+        default: "0.1.0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-release-artifacts:
-    name: Build & Verify obstacle-lang v0.1.0 Release Artifacts
+  verify-and-package-release:
+    name: "Verify All Compilers, Runtimes & Package Release Artifacts"
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -21,46 +34,111 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "Obstacle/requirements.txt"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
 
-      - name: Build Python sdist and wheel release artifacts
+      - name: Install stable Rust toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Validate release tag matches package metadata version
         run: |
-          python3 -m pip install --upgrade pip setuptools wheel build
-          mkdir -p dist/releases
-          python -m build --sdist --wheel --outdir dist/releases Obstacle
-          bash scripts/install.sh --prefix /tmp/obs-release-env --artifacts-dir dist/releases
-          if [ -f dist/releases/obstacle_lang-0.1.0.tar.gz ] && [ ! -f dist/releases/obstacle-lang-0.1.0.tar.gz ]; then
-            cp dist/releases/obstacle_lang-0.1.0.tar.gz dist/releases/obstacle-lang-0.1.0.tar.gz
-          fi
+          python3 - <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          pyproject = Path("Obstacle/pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
+          assert m, "Could not parse version from Obstacle/pyproject.toml"
+          pkg_ver = m.group(1)
+          installer = Path("Obstacle/install_obstacle.py").read_text(encoding="utf-8")
+          m2 = re.search(r'^VERSION\s*=\s*"([^"]+)"', installer, re.M)
+          assert m2 and m2.group(1) == pkg_ver, "Version mismatch between pyproject.toml and install_obstacle.py"
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref.startswith("refs/tags/v"):
+              tag_ver = ref[len("refs/tags/v"):]
+              if tag_ver != pkg_ver:
+                  print(f"[FAIL] Git tag version '{tag_ver}' does not match package version '{pkg_ver}'", file=sys.stderr)
+                  sys.exit(1)
+              print(f"[PASS] Verified release tag 'v{tag_ver}' matches package version '{pkg_ver}'.")
+          else:
+              expected = os.environ.get("INPUT_RELEASE_VERSION") or pkg_ver
+              if expected != pkg_ver:
+                  print(f"[FAIL] Requested version '{expected}' does not match package version '{pkg_ver}'", file=sys.stderr)
+                  sys.exit(1)
+              print(f"[PASS] Verified workflow_dispatch version '{pkg_ver}'.")
+          PY
+        env:
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
 
-      - name: Compile VS Code extension TypeScript and package VSIX
+      - name: Validate repository structure and specifications
+        run: |
+          python3 scripts/ci_validate_repo.py
+
+      - name: Build and verify Native C++20 Runtime & Native Rust Compiler
+        run: |
+          cmake -S Obstacle/native/cpp-runtime -B Obstacle/native/cpp-runtime/build
+          cmake --build Obstacle/native/cpp-runtime/build --config Release --parallel
+          ctest --test-dir Obstacle/native/cpp-runtime/build -C Release --output-on-failure -V
+          cargo fmt --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --check
+          cargo clippy --manifest-path Obstacle/native/rust-compiler/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --nocapture
+          cargo build --release --manifest-path Obstacle/native/rust-compiler/Cargo.toml
+          python3 scripts/ci_verify_native_e2e.py
+
+      - name: Install Node.js dependencies, compile VS Code extension & verify TypeScript build
         run: |
           npm ci
           ./node_modules/.bin/tsc -p Obstacle/editors/vscode/tsconfig.json
           test -f Obstacle/editors/vscode/out/extension.js
-          cd Obstacle/editors/vscode
-          npx --yes @vscode/vsce package --no-dependencies -o ../../../dist/releases/obstacle-language-0.1.1.vsix
+          npx --yes tsx --test src/obstacle/compiler.test.ts
+          npm run lint
+          npm run build
+          test -f dist/index.html
 
-      - name: Verify release distributions and VSIX exist
+      - name: Install Python dependencies and run full Python test suites
         run: |
-          test -f dist/releases/obstacle-lang-0.1.0.tar.gz
-          test -f dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
-          test -f dist/releases/obstacle-language-0.1.1.vsix
-          ls -lh dist/releases/
+          python3 -m pip install --upgrade pip setuptools wheel build
+          python3 -m pip install -r Obstacle/requirements.txt
+          PYTHONPATH=Obstacle python3 -m unittest discover -s Obstacle/tests -p "test_*.py" -v
+          PYTHONPATH=Obstacle pytest Obstacle/tests -v
 
-      - name: Verify wheel installation in a clean Python virtual environment
+      - name: Build Python sdist, wheel, VS Code VSIX & bundle native compiler binary
         run: |
+          mkdir -p dist/releases
+          python3 -m build --sdist --wheel --outdir dist/releases Obstacle
+          bash scripts/install.sh --prefix /tmp/obs-release-env --artifacts-dir dist/releases
+          if [ -f dist/releases/obstacle_lang-0.1.0.tar.gz ] && [ ! -f dist/releases/obstacle-lang-0.1.0.tar.gz ]; then
+            cp dist/releases/obstacle_lang-0.1.0.tar.gz dist/releases/obstacle-lang-0.1.0.tar.gz
+          fi
+          (cd Obstacle/editors/vscode && npx --yes @vscode/vsce package --no-dependencies -o ../../../dist/releases/obstacle-language-0.1.1.vsix)
+          cp Obstacle/native/rust-compiler/target/release/obs-native dist/releases/obs-native-linux-x86_64
+          chmod +x dist/releases/obs-native-linux-x86_64
+
+      - name: Verify archive integrity, clean virtualenv wheel install & generate SHA-256 checksums
+        run: |
+          test -s dist/releases/obstacle-lang-0.1.0.tar.gz
+          test -s dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+          test -s dist/releases/obstacle-language-0.1.1.vsix
+          test -s dist/releases/obs-native-linux-x86_64
+          tar -tzf dist/releases/obstacle-lang-0.1.0.tar.gz >/dev/null
+          python3 -m zipfile -t dist/releases/obstacle_lang-0.1.0-py3-none-any.whl >/dev/null
+          python3 -m zipfile -t dist/releases/obstacle-language-0.1.1.vsix >/dev/null
+          ./dist/releases/obs-native-linux-x86_64 --version
+          ./dist/releases/obs-native-linux-x86_64 run Obstacle/examples/v1_showcase.obs
           python3 -m venv /tmp/clean-venv
           /tmp/clean-venv/bin/pip install dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
-          cd /tmp
-          PYTHONPATH="" /tmp/clean-venv/bin/obs --version
-          PYTHONPATH="" /tmp/clean-venv/bin/obs run "${GITHUB_WORKSPACE}/Obstacle/examples/hello.obs"
+          (cd /tmp && PYTHONPATH="" /tmp/clean-venv/bin/obs --version && PYTHONPATH="" /tmp/clean-venv/bin/obs run "${GITHUB_WORKSPACE}/Obstacle/examples/hello.obs")
+          (cd dist/releases && sha256sum obstacle-lang-0.1.0.tar.gz obstacle_lang-0.1.0-py3-none-any.whl obstacle-language-0.1.1.vsix obs-native-linux-x86_64 > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          ls -lh dist/releases/
 
-      - name: Upload downloadable release artifacts
+      - name: Upload verified release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: obstacle-lang-v0.1.0-distributions
@@ -68,15 +146,40 @@ jobs:
             dist/releases/obstacle-lang-0.1.0.tar.gz
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
             dist/releases/obstacle-language-0.1.1.vsix
+            dist/releases/obs-native-linux-x86_64
+            dist/releases/SHA256SUMS.txt
           if-no-files-found: error
 
+  publish-github-release:
+    name: "Publish Verified GitHub Release"
+    needs: verify-and-package-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: obstacle-lang-v0.1.0-distributions
+          path: dist/releases
+
+      - name: Verify artifact SHA-256 checksums before publishing
+        run: |
+          cd dist/releases
+          sha256sum -c SHA256SUMS.txt
+          ls -lh
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             dist/releases/obstacle-lang-0.1.0.tar.gz
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
             dist/releases/obstacle-language-0.1.1.vsix
-
+            dist/releases/obs-native-linux-x86_64
+            dist/releases/SHA256SUMS.txt

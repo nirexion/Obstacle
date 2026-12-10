@@ -78,7 +78,8 @@ pub fn compile_and_execute(
     source: &str,
     filename: &str,
     base_dir: Option<PathBuf>,
-) -> Result<(CompilationBundle, VmExecutionOutput), (Option<CompilationBundle>, CompilerDiagnostic)> {
+) -> Result<(CompilationBundle, VmExecutionOutput), (Option<CompilationBundle>, CompilerDiagnostic)>
+{
     let bundle = match compile_source(source, filename, base_dir) {
         Ok(b) => b,
         Err(diag) => return Err((None, diag)),
@@ -194,16 +195,16 @@ show(MAX_LEVEL)
         // Reject mutating a `store` immutable variable with `change`
         let bad_mut_store = "store locked = 42\nchange locked = 50\n";
         let err = compile_source(bad_mut_store, "bad_store.obs", None)
-            .err()
-            .expect("must reject mutating store variable");
+            .expect_err("must reject mutating store variable");
         assert_eq!(err.phase, diagnostics::DiagnosticPhase::Semantic);
-        assert!(err.message.contains("Cannot mutate immutable variable 'locked'"));
+        assert!(err
+            .message
+            .contains("Cannot mutate immutable variable 'locked'"));
 
         // Reject non-const initializer on `seal`
         let bad_seal = "action get_val() -> Int32:\n    return 5\nseal BAD_CONST = get_val()\n";
         let err_seal = compile_source(bad_seal, "bad_seal.obs", None)
-            .err()
-            .expect("must reject runtime call in seal");
+            .expect_err("must reject runtime call in seal");
         assert_eq!(err_seal.phase, diagnostics::DiagnosticPhase::Semantic);
         assert!(err_seal.message.contains("compile-time constant"));
     }
@@ -268,22 +269,19 @@ release owned_buf
         // 1. Reject use-after-move (`own`)
         let use_after_move = "store a = \"data\"\nstore b = own a\nshow(a)\n";
         let err_move = compile_source(use_after_move, "move_err.obs", None)
-            .err()
-            .expect("must reject use after move");
+            .expect_err("must reject use after move");
         assert!(err_move.message.contains("Use of moved value 'a'"));
 
         // 2. Reject use-after-release (`release`)
         let use_after_rel = "store res = \"shader\"\nrelease res\nshow(res)\n";
         let err_rel = compile_source(use_after_rel, "rel_err.obs", None)
-            .err()
-            .expect("must reject use after release");
+            .expect_err("must reject use after release");
         assert!(err_rel.message.contains("Use of released resource 'res'"));
 
         // 3. Reject mutable borrow (`borrow change`) on immutable `store` binding
         let bad_mut_borrow = "store imm = 10\nstore r = borrow change imm\n";
         let err_bor = compile_source(bad_mut_borrow, "borrow_err.obs", None)
-            .err()
-            .expect("must reject mutable borrow of immutable binding");
+            .expect_err("must reject mutable borrow of immutable binding");
         assert!(err_bor.message.contains("Cannot mutably borrow"));
     }
 
@@ -291,7 +289,7 @@ release owned_buf
     fn test_v1_ai_agent_neural_network_and_game_world_constructs() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let showcase_path = manifest_dir.join("../../examples/v1_showcase.obs");
-        let src = fs::read_to_string(&showcase_path).expect("read v1_showcase.obs");
+        let src = fs::read_to_string(showcase_path).expect("read v1_showcase.obs");
         let (bundle, exec) =
             compile_and_execute(&src, "v1_showcase.obs", None).expect("v1_showcase executes");
         assert!(exec.stdout.contains("Commander: Nirexion | Level: 10/99"));
@@ -299,12 +297,26 @@ release owned_buf
         assert!(exec.stdout.contains("Status: Optimal"));
         assert!(exec.stdout.contains("Tier: Architect"));
         assert!(exec.stdout.contains("Range 1..=4 sum: 10"));
-        assert!(exec.stdout.contains("Loaded settings: vulkan_high_precision"));
+        assert!(exec
+            .stdout
+            .contains("Loaded settings: vulkan_high_precision"));
         assert!(exec.stdout.contains("OBSTACLE v1.0 execution verified"));
-        assert!(bundle.symbols.iter().any(|s| s.name == "ResearchAssistant" && s.obs_type == "Agent"));
-        assert!(bundle.symbols.iter().any(|s| s.name == "Classifier" && s.obs_type == "Network"));
-        assert!(bundle.symbols.iter().any(|s| s.name == "AdventureGame" && s.obs_type == "World"));
-        assert!(bundle.symbols.iter().any(|s| s.name == "Player" && s.obs_type == "Entity"));
+        assert!(bundle
+            .symbols
+            .iter()
+            .any(|s| s.name == "ResearchAssistant" && s.obs_type == "Agent"));
+        assert!(bundle
+            .symbols
+            .iter()
+            .any(|s| s.name == "Classifier" && s.obs_type == "Network"));
+        assert!(bundle
+            .symbols
+            .iter()
+            .any(|s| s.name == "AdventureGame" && s.obs_type == "World"));
+        assert!(bundle
+            .symbols
+            .iter()
+            .any(|s| s.name == "Player" && s.obs_type == "Entity"));
     }
 
     #[test]
@@ -359,7 +371,7 @@ release owned_buf
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mf_dir = manifest_dir.join("../../examples/multifile");
         let main_path = mf_dir.join("main_project.obs");
-        let src = fs::read_to_string(&main_path).expect("read main_project.obs");
+        let src = fs::read_to_string(main_path).expect("read main_project.obs");
         let (_, exec) = compile_and_execute(&src, "main_project.obs", Some(mf_dir))
             .expect("multifile compilation and execution should succeed");
         assert!(exec.stdout.contains("Layer output: 30"));
@@ -374,8 +386,7 @@ release owned_buf
         // 1. Static type mismatch
         let src_type = fs::read_to_string(examples_dir.join("err_type_mismatch.obs")).unwrap();
         let err_type = compile_source(&src_type, "err_type_mismatch.obs", None)
-            .err()
-            .expect("should reject type mismatch");
+            .expect_err("should reject type mismatch");
         assert_eq!(err_type.phase, diagnostics::DiagnosticPhase::Semantic);
         assert!(err_type
             .format_cli()
@@ -384,8 +395,7 @@ release owned_buf
         // 2. Undefined variable
         let src_undef = fs::read_to_string(examples_dir.join("err_undefined_var.obs")).unwrap();
         let err_undef = compile_source(&src_undef, "err_undefined_var.obs", None)
-            .err()
-            .expect("should reject undefined variable");
+            .expect_err("should reject undefined variable");
         assert_eq!(err_undef.phase, diagnostics::DiagnosticPhase::Semantic);
         assert!(err_undef
             .format_cli()
@@ -394,8 +404,7 @@ release owned_buf
         // 3. Invalid syntax
         let src_syn = fs::read_to_string(examples_dir.join("err_invalid_syntax.obs")).unwrap();
         let err_syn = compile_source(&src_syn, "err_invalid_syntax.obs", None)
-            .err()
-            .expect("should reject invalid syntax");
+            .expect_err("should reject invalid syntax");
         assert_eq!(err_syn.phase, diagnostics::DiagnosticPhase::Parse);
         assert!(err_syn.format_cli().contains("Expected ')'"));
 
@@ -412,13 +421,18 @@ release owned_buf
     fn test_differential_vm_vs_native_x86_64_executable() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let factorial_path = manifest_dir.join("../../examples/factorial.obs");
-        let src = fs::read_to_string(&factorial_path).unwrap();
+        let src = fs::read_to_string(factorial_path).unwrap();
 
         // Path A: C++20 Bytecode/OBIR Virtual Machine
         let (bundle, vm_exec) = compile_and_execute(&src, "factorial.obs", None).unwrap();
 
-        // Path B: Standalone Native x86-64 ELF Executable
-        let out_bin = std::env::temp_dir().join("obs_test_factorial_native_bin");
+        // Path B: Standalone Native x86-64 Executable
+        let bin_name = if cfg!(target_os = "windows") {
+            "obs_test_factorial_native_bin.exe"
+        } else {
+            "obs_test_factorial_native_bin"
+        };
+        let out_bin = std::env::temp_dir().join(bin_name);
         c_abi::compile_obir_to_native_executable(&bundle.obir.to_json(), "factorial.obs", &out_bin)
             .expect("Native x86-64 compilation succeeds");
         let native_out = Command::new(&out_bin)
@@ -427,7 +441,9 @@ release owned_buf
         let _ = fs::remove_file(&out_bin);
 
         assert!(native_out.status.success());
-        let native_stdout = String::from_utf8_lossy(&native_out.stdout).trim().to_string();
+        let native_stdout = String::from_utf8_lossy(&native_out.stdout)
+            .trim()
+            .to_string();
         assert_eq!(vm_exec.stdout.trim(), native_stdout);
         assert_eq!(native_stdout, "120");
     }

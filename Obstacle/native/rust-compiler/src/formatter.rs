@@ -113,7 +113,11 @@ impl Formatter {
                 let use_when = migrate_v1 || keyword == "when";
                 for (i, b) in branches.iter().enumerate() {
                     let kw = if i == 0 {
-                        if use_when { "when" } else { "if" }
+                        if use_when {
+                            "when"
+                        } else {
+                            "if"
+                        }
                     } else if use_when {
                         "otherwise when"
                     } else {
@@ -219,16 +223,22 @@ impl Formatter {
                     Some(t) => format!(" -> {}", t.display_name()),
                     None => String::new(),
                 };
-                out.push(format!(
-                    "{}{}{}{}({}){}:",
-                    pad,
-                    async_prefix,
-                    kw,
-                    name,
-                    p_strs.join(", "),
-                    ret_str
-                )
-                .replacen(&format!("{}{}", kw, name), &format!("{} {}{}", kw, name, gp_str), 1));
+                out.push(
+                    format!(
+                        "{}{}{}{}({}){}:",
+                        pad,
+                        async_prefix,
+                        kw,
+                        name,
+                        p_strs.join(", "),
+                        ret_str
+                    )
+                    .replacen(
+                        &format!("{}{}", kw, name),
+                        &format!("{} {}{}", kw, name, gp_str),
+                        1,
+                    ),
+                );
                 for s in body {
                     Self::format_stmt_mode(s, level + 1, out, migrate_v1);
                 }
@@ -466,7 +476,9 @@ impl Formatter {
                 let arg_strs: Vec<String> = args
                     .iter()
                     .map(|a| match &a.name {
-                        Some(k) => format!("{}={}", k, Self::format_expr_mode(&a.value, migrate_v1)),
+                        Some(k) => {
+                            format!("{}={}", k, Self::format_expr_mode(&a.value, migrate_v1))
+                        }
                         None => Self::format_expr_mode(&a.value, migrate_v1),
                     })
                     .collect();

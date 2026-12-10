@@ -38,6 +38,12 @@ pub struct CppVmRuntime {
     ctx: *mut ObsVmContext,
 }
 
+impl Default for CppVmRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CppVmRuntime {
     pub fn new() -> Self {
         let ctx = unsafe { obs_vm_create() };
@@ -60,7 +66,11 @@ impl CppVmRuntime {
         }
     }
 
-    pub fn validate_obir(&mut self, obir_payload: &str, filename: &str) -> Result<(), CompilerDiagnostic> {
+    pub fn validate_obir(
+        &mut self,
+        obir_payload: &str,
+        filename: &str,
+    ) -> Result<(), CompilerDiagnostic> {
         let c_payload = CString::new(obir_payload).map_err(|_| {
             CompilerDiagnostic::new(
                 DiagnosticPhase::OBIR,
@@ -144,12 +154,7 @@ impl CppVmRuntime {
                 }
             }
             Err(CompilerDiagnostic::new(
-                phase,
-                clean_msg,
-                filename,
-                line,
-                col,
-                None,
+                phase, clean_msg, filename, line, col, None,
             ))
         }
     }
@@ -167,7 +172,7 @@ impl Drop for CppVmRuntime {
 
 /// Path B: Native Machine-Code Executable Backend (`obs-native build --native`).
 /// Emits a self-contained C++20 binary entry point embedding the validated OBIR module
-/// and compiles it with the host x86-64 C++ compiler linked against `libobstacle_vm.a`.
+/// and compiles it with the host x86-64 C++ compiler linked against `libobstacle_vm.a` / `obstacle_vm.lib`.
 pub fn compile_obir_to_native_executable(
     obir_json: &str,
     source_filename: &str,
@@ -175,7 +180,13 @@ pub fn compile_obir_to_native_executable(
 ) -> Result<(), String> {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let include_dir = manifest_dir.join("../include");
-    let lib_path = manifest_dir.join("../cpp-runtime/build/libobstacle_vm.a");
+    let build_dir = manifest_dir.join("../cpp-runtime/build");
+    let unix_lib_path = build_dir.join("libobstacle_vm.a");
+    let win_lib_path = if build_dir.join("obstacle_vm.lib").exists() {
+        build_dir.join("obstacle_vm.lib")
+    } else {
+        build_dir.join("Release").join("obstacle_vm.lib")
+    };
 
     let mut hex_bytes = String::with_capacity(obir_json.len() * 5);
     for (idx, b) in obir_json.as_bytes().iter().enumerate() {
@@ -218,26 +229,98 @@ int main() {{
         fname = source_filename.replace('\\', "\\\\").replace('"', "\\\"")
     );
 
-    let tmp_cpp = output_bin_path.with_extension("native_entry.cpp");
-    fs::write(&tmp_cpp, cpp_driver).map_err(|e| format!("Failed to write temporary C++ entry: {}", e))?;
+    if !cfg!(target_os = "windows") && unix_lib_path.exists() {
+        let tmp_cpp = output_bin_path.with_extension("native_entry.cpp");
+        fs::write(&tmp_cpp, &cpp_driver)
+            .map_err(|e| format!("Failed to write temporary C++ entry: {}", e))?;
 
-    let status = Command::new("g++")
-        .arg("-std=c++20")
-        .arg("-O2")
-        .arg("-I")
-        .arg(&include_dir)
-        .arg(&tmp_cpp)
-        .arg(&lib_path)
-        .arg("-o")
-        .arg(output_bin_path)
-        .status()
-        .map_err(|e| format!("Failed to invoke g++ native backend: {}", e))?;
+        let status = Command::new("g++")
+            .arg("-std=c++20")
+            .arg("-O2")
+            .arg("-I")
+            .arg(&include_dir)
+            .arg(&tmp_cpp)
+            .arg(&unix_lib_path)
+            .arg("-o")
+            .arg(output_bin_path)
+            .status()
+            .map_err(|e| format!("Failed to invoke g++ native backend: {}", e))?;
 
-    let _ = fs::remove_file(&tmp_cpp);
+        let _ = fs::remove_file(&tmp_cpp);
 
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Native x86-64 compilation via g++ failed".to_string())
+        if status.success() {
+            return Ok(());
+        }
     }
+
+    // Cross-platform CMake native driver compilation (handles Windows MSVC & fallback toolchains)
+    let tmp_proj = std::env::temp_dir().join("obs_native_driver_cmake");
+    let _ = fs::remove_dir_all(&tmp_proj);
+    fs::create_dir_all(&tmp_proj)
+        .map_err(|e| format!("Failed to create temporary CMake dir: {}", e))?;
+    let entry_cpp = tmp_proj.join("native_entry.cpp");
+    fs::write(entry_cpp, &cpp_driver)
+        .map_err(|e| format!("Failed to write temporary C++ entry: {}", e))?;
+
+    let active_lib = if win_lib_path.exists() {
+        win_lib_path
+    } else {
+        unix_lib_path
+    };
+    let inc_posix = include_dir.to_string_lossy().replace('\\', "/");
+    let lib_posix = active_lib.to_string_lossy().replace('\\', "/");
+
+    let cmake_lists = format!(
+        r#"cmake_minimum_required(VERSION 3.16)
+project(obs_native_entry LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${{CMAKE_BINARY_DIR}})
+foreach(CFG DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${{CFG}} ${{CMAKE_BINARY_DIR}})
+endforeach()
+include_directories("{inc_posix}")
+add_executable(obs_native_out native_entry.cpp)
+target_link_libraries(obs_native_out PRIVATE "{lib_posix}")
+"#
+    );
+    fs::write(tmp_proj.join("CMakeLists.txt"), cmake_lists)
+        .map_err(|e| format!("Failed to write temporary CMakeLists.txt: {}", e))?;
+
+    let tmp_bld = tmp_proj.join("build");
+    let cfg_ok = Command::new("cmake")
+        .arg("-S")
+        .arg(&tmp_proj)
+        .arg("-B")
+        .arg(&tmp_bld)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let bld_ok = cfg_ok
+        && Command::new("cmake")
+            .arg("--build")
+            .arg(&tmp_bld)
+            .arg("--config")
+            .arg("Release")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+    if !bld_ok {
+        let _ = fs::remove_dir_all(&tmp_proj);
+        return Err("Native x86-64 compilation via C++ toolchain failed".to_string());
+    }
+
+    let built_bin = if cfg!(target_os = "windows") {
+        tmp_bld.join("obs_native_out.exe")
+    } else {
+        tmp_bld.join("obs_native_out")
+    };
+    fs::copy(&built_bin, output_bin_path)
+        .map_err(|e| format!("Failed to copy built native executable: {}", e))?;
+    if cfg!(target_os = "windows") && output_bin_path.extension().is_none() {
+        let _ = fs::copy(&built_bin, output_bin_path.with_extension("exe"));
+    }
+    let _ = fs::remove_dir_all(&tmp_proj);
+    Ok(())
 }

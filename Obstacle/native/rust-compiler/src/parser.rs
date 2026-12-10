@@ -107,15 +107,20 @@ impl Parser {
         let mut module_name: Option<String> = None;
 
         if self.match_token(TokenType::MODULE).is_some() {
-            let name_tok = self.expect_ident_or_keyword_name("Expected module name after 'module'")?;
+            let name_tok =
+                self.expect_ident_or_keyword_name("Expected module name after 'module'")?;
             let mut mod_parts = vec![name_tok.value];
             while self.match_token(TokenType::DOT).is_some() {
-                let p = self.expect_ident_or_keyword_name("Expected identifier after '.' in module name")?;
+                let p = self
+                    .expect_ident_or_keyword_name("Expected identifier after '.' in module name")?;
                 mod_parts.push(p.value);
             }
             module_name = Some(mod_parts.join("."));
             if !self.check(TokenType::EOF) {
-                self.expect(TokenType::NEWLINE, "Expected newline after module declaration")?;
+                self.expect(
+                    TokenType::NEWLINE,
+                    "Expected newline after module declaration",
+                )?;
             }
             self.skip_newlines();
         }
@@ -213,7 +218,8 @@ impl Parser {
         let first = self.expect_ident_or_keyword_name("Expected module name after 'import'")?;
         let mut parts = vec![first.value];
         while self.match_token(TokenType::DOT).is_some() {
-            let part = self.expect_ident_or_keyword_name("Expected identifier after '.' in import path")?;
+            let part =
+                self.expect_ident_or_keyword_name("Expected identifier after '.' in import path")?;
             parts.push(part.value);
         }
         self.consume_stmt_end("Expected newline after import declaration")?;
@@ -264,7 +270,10 @@ impl Parser {
             let name_tok = self.advance();
             self.advance(); // consume ':'
             let type_ann = self.parse_type_annotation()?;
-            self.expect(TokenType::ASSIGN, "Expected '=' in 'change' variable declaration")?;
+            self.expect(
+                TokenType::ASSIGN,
+                "Expected '=' in 'change' variable declaration",
+            )?;
             let init = self.parse_expression()?;
             self.consume_stmt_end("Expected newline after 'change' declaration")?;
             return Ok(Stmt::VarDecl {
@@ -338,7 +347,10 @@ impl Parser {
                     shape_args.push(self.parse_type_arg()?);
                 }
             }
-            self.expect(TokenType::RBRACKET, "Expected ']' closing shape specification")?;
+            self.expect(
+                TokenType::RBRACKET,
+                "Expected ']' closing shape specification",
+            )?;
             return Ok(TypeAnnotation {
                 name: "__Shape__".to_string(),
                 type_args: shape_args,
@@ -365,7 +377,10 @@ impl Parser {
             while self.match_token(TokenType::COMMA).is_some() {
                 type_args.push(self.parse_type_arg()?);
             }
-            self.expect(TokenType::RBRACKET, "Expected ']' closing generic type parameter")?;
+            self.expect(
+                TokenType::RBRACKET,
+                "Expected ']' closing generic type parameter",
+            )?;
         }
 
         Ok(TypeAnnotation {
@@ -380,7 +395,11 @@ impl Parser {
     fn parse_type_arg(&mut self) -> Result<TypeAnnotation, CompilerDiagnostic> {
         if self.check(TokenType::INT_LIT) {
             let num_tok = self.advance();
-            return Ok(TypeAnnotation::simple(num_tok.value, num_tok.line, num_tok.column));
+            return Ok(TypeAnnotation::simple(
+                num_tok.value,
+                num_tok.line,
+                num_tok.column,
+            ));
         }
         self.parse_type_annotation()
     }
@@ -412,10 +431,12 @@ impl Parser {
     fn parse_generic_param_names(&mut self) -> Result<Vec<String>, CompilerDiagnostic> {
         let mut params = Vec::new();
         if self.match_token(TokenType::LT).is_some() {
-            let first = self.expect_ident_or_keyword_name("Expected generic type parameter name")?;
+            let first =
+                self.expect_ident_or_keyword_name("Expected generic type parameter name")?;
             params.push(first.value);
             while self.match_token(TokenType::COMMA).is_some() {
-                let next = self.expect_ident_or_keyword_name("Expected generic type parameter name")?;
+                let next =
+                    self.expect_ident_or_keyword_name("Expected generic type parameter name")?;
                 params.push(next.value);
             }
             self.expect_closing_type_gt()?;
@@ -542,7 +563,10 @@ impl Parser {
         let m_tok = self.advance(); // 'match'
         let subject = self.parse_expression()?;
         self.expect(TokenType::COLON, "Expected ':' after match expression")?;
-        self.expect(TokenType::NEWLINE, "Expected newline after ':' in match statement")?;
+        self.expect(
+            TokenType::NEWLINE,
+            "Expected newline after ':' in match statement",
+        )?;
         self.skip_newlines();
         self.expect(TokenType::INDENT, "Expected indented match arms")?;
         self.skip_newlines();
@@ -613,7 +637,8 @@ impl Parser {
 
     fn parse_for_stmt(&mut self) -> Result<Stmt, CompilerDiagnostic> {
         let for_tok = self.advance();
-        let iter_tok = self.expect_ident_or_keyword_name("Expected loop variable name after 'for'")?;
+        let iter_tok =
+            self.expect_ident_or_keyword_name("Expected loop variable name after 'for'")?;
         self.expect(TokenType::IN, "Expected 'in' after loop variable")?;
         let iterable = self.parse_expression()?;
         let body = self.parse_block()?;
@@ -755,11 +780,15 @@ impl Parser {
         let try_body = self.parse_block()?;
         self.skip_newlines();
 
-        self.expect(TokenType::RESCUE, "Expected 'rescue' block after 'attempt' block")?;
+        self.expect(
+            TokenType::RESCUE,
+            "Expected 'rescue' block after 'attempt' block",
+        )?;
         let mut error_ident = None;
         if !self.check(TokenType::COLON) {
-            let err_tok =
-                self.expect_ident_or_keyword_name("Expected error variable identifier after 'rescue'")?;
+            let err_tok = self.expect_ident_or_keyword_name(
+                "Expected error variable identifier after 'rescue'",
+            )?;
             error_ident = Some(err_tok.value);
         }
         let rescue_body = self.parse_block()?;
@@ -793,8 +822,9 @@ impl Parser {
 
     fn parse_release_stmt(&mut self) -> Result<Stmt, CompilerDiagnostic> {
         let rel_tok = self.advance();
-        let target_tok =
-            self.expect_ident_or_keyword_name("Expected resource variable identifier after 'release'")?;
+        let target_tok = self.expect_ident_or_keyword_name(
+            "Expected resource variable identifier after 'release'",
+        )?;
         self.consume_stmt_end("Expected newline after 'release' statement")?;
         Ok(Stmt::ReleaseStmt {
             target_name: target_tok.value,
@@ -816,23 +846,36 @@ impl Parser {
 
     fn parse_type_or_trait_decl(&mut self) -> Result<Stmt, CompilerDiagnostic> {
         let mut kw = self.advance();
-        if kw.kind == TokenType::GENERIC && matches!(self.current().kind, TokenType::DATA | TokenType::TYPE | TokenType::STRUCT | TokenType::INTERFACE) {
+        if kw.kind == TokenType::GENERIC
+            && matches!(
+                self.current().kind,
+                TokenType::DATA | TokenType::TYPE | TokenType::STRUCT | TokenType::INTERFACE
+            )
+        {
             kw = self.advance();
         }
-        let name_tok = self.expect_ident_or_keyword_name("Expected type or interface identifier")?;
+        let name_tok =
+            self.expect_ident_or_keyword_name("Expected type or interface identifier")?;
         let generic_params = self.parse_generic_param_names()?;
 
         let mut target_type = None;
         if kw.kind == TokenType::IMPLEMENT && self.match_token(TokenType::FOR).is_some() {
-            let t_tok = self.expect_ident_or_keyword_name("Expected target type name after 'for'")?;
+            let t_tok =
+                self.expect_ident_or_keyword_name("Expected target type name after 'for'")?;
             let _ = self.parse_generic_param_names()?;
             target_type = Some(t_tok.value);
         }
 
-        self.expect(TokenType::COLON, "Expected ':' after type/interface declaration header")?;
+        self.expect(
+            TokenType::COLON,
+            "Expected ':' after type/interface declaration header",
+        )?;
         self.expect(TokenType::NEWLINE, "Expected newline after ':'")?;
         self.skip_newlines();
-        self.expect(TokenType::INDENT, "Expected indented body inside type/interface declaration")?;
+        self.expect(
+            TokenType::INDENT,
+            "Expected indented body inside type/interface declaration",
+        )?;
         self.skip_newlines();
 
         let mut fields = Vec::new();
@@ -851,7 +894,8 @@ impl Parser {
             ) {
                 methods.push(self.parse_fn_or_action_decl()?);
             } else {
-                let f_tok = self.expect_ident_or_keyword_name("Expected field name or 'action' method")?;
+                let f_tok =
+                    self.expect_ident_or_keyword_name("Expected field name or 'action' method")?;
                 self.expect(TokenType::COLON, "Expected ':' after field name")?;
                 let f_type = self.parse_type_annotation()?;
                 self.consume_stmt_end("Expected newline after field declaration")?;
@@ -864,7 +908,10 @@ impl Parser {
             }
             self.skip_newlines();
         }
-        self.expect(TokenType::DEDENT, "Expected dedent after type/interface body")?;
+        self.expect(
+            TokenType::DEDENT,
+            "Expected dedent after type/interface body",
+        )?;
 
         Ok(Stmt::TypeDecl {
             decl_kind: kw.value,
@@ -891,12 +938,15 @@ impl Parser {
 
     fn parse_engine_decl(&mut self) -> Result<Stmt, CompilerDiagnostic> {
         let kw = self.advance();
-        let name_tok =
-            self.expect_ident_or_keyword_name("Expected identifier after engine/AI declaration keyword")?;
+        let name_tok = self.expect_ident_or_keyword_name(
+            "Expected identifier after engine/AI declaration keyword",
+        )?;
         let mut properties = Vec::new();
 
         // Allow bare `scene MainScene` on a single line without block
-        if kw.kind == TokenType::SCENE && (self.check(TokenType::NEWLINE) || self.check(TokenType::EOF)) {
+        if kw.kind == TokenType::SCENE
+            && (self.check(TokenType::NEWLINE) || self.check(TokenType::EOF))
+        {
             self.match_token(TokenType::NEWLINE);
             return Ok(Stmt::EngineDecl {
                 decl_kind: kw.value,
@@ -929,10 +979,16 @@ impl Parser {
             self.expect(TokenType::RBRACE, "Expected '}' closing declaration block")?;
             self.match_token(TokenType::NEWLINE);
         } else {
-            self.expect(TokenType::COLON, "Expected '{' or ':' after declaration name")?;
+            self.expect(
+                TokenType::COLON,
+                "Expected '{' or ':' after declaration name",
+            )?;
             self.expect(TokenType::NEWLINE, "Expected newline after ':'")?;
             self.skip_newlines();
-            self.expect(TokenType::INDENT, "Expected indented properties inside declaration")?;
+            self.expect(
+                TokenType::INDENT,
+                "Expected indented properties inside declaration",
+            )?;
             self.skip_newlines();
             self.parse_structured_engine_entries("", &mut properties)?;
             self.expect(TokenType::DEDENT, "Expected dedent after declaration block")?;
@@ -969,8 +1025,8 @@ impl Parser {
                     allowed_line = allow_tok.line;
                     allowed_col = allow_tok.column;
                 }
-                let cap_tok =
-                    self.expect_ident_or_keyword_name("Expected capability identifier after 'allow'")?;
+                let cap_tok = self
+                    .expect_ident_or_keyword_name("Expected capability identifier after 'allow'")?;
                 allowed_items.push(Expr::Identifier {
                     name: cap_tok.value,
                     line: cap_tok.line,
@@ -1112,18 +1168,17 @@ impl Parser {
     fn parse_engine_property_value(&mut self) -> Result<Expr, CompilerDiagnostic> {
         let saved = self.pos;
         if let Ok(ta) = self.parse_type_annotation() {
-            if self.check(TokenType::NEWLINE)
+            if (self.check(TokenType::NEWLINE)
                 || self.check(TokenType::DEDENT)
-                || self.check(TokenType::EOF)
+                || self.check(TokenType::EOF))
+                && !ta.type_args.is_empty()
             {
-                if !ta.type_args.is_empty() {
-                    return Ok(Expr::Literal {
-                        value: LiteralValue::Str(ta.display_name()),
-                        type_name: "Text".to_string(),
-                        line: ta.line,
-                        column: ta.column,
-                    });
-                }
+                return Ok(Expr::Literal {
+                    value: LiteralValue::Str(ta.display_name()),
+                    type_name: "Text".to_string(),
+                    line: ta.line,
+                    column: ta.column,
+                });
             }
         }
         self.pos = saved;
@@ -1244,7 +1299,10 @@ impl Parser {
     // Level 7: Range `..` and `..=`
     fn parse_range(&mut self) -> Result<Expr, CompilerDiagnostic> {
         let left = self.parse_bitwise_or()?;
-        if matches!(self.current().kind, TokenType::RANGE | TokenType::RANGE_INCL) {
+        if matches!(
+            self.current().kind,
+            TokenType::RANGE | TokenType::RANGE_INCL
+        ) {
             let op_tok = self.advance();
             let inclusive = op_tok.kind == TokenType::RANGE_INCL;
             let right = self.parse_bitwise_or()?;
@@ -1395,10 +1453,10 @@ impl Parser {
             TokenType::OWN | TokenType::BORROW | TokenType::SHARE
         ) {
             let kw_tok = self.advance();
-            let mode = if kw_tok.kind == TokenType::BORROW && self.match_token(TokenType::CHANGE).is_some()
+            let mode = if kw_tok.kind == TokenType::BORROW
+                && (self.match_token(TokenType::CHANGE).is_some()
+                    || self.match_token(TokenType::MUT).is_some())
             {
-                "borrow_change".to_string()
-            } else if kw_tok.kind == TokenType::BORROW && self.match_token(TokenType::MUT).is_some() {
                 "borrow_change".to_string()
             } else {
                 kw_tok.value.clone()
@@ -1526,7 +1584,8 @@ impl Parser {
                     column: dot.column,
                 };
             } else if let Some(odot) = self.match_token(TokenType::OPT_CHAIN) {
-                let prop = self.expect_ident_or_keyword_name("Expected property name after '?.'")?;
+                let prop =
+                    self.expect_ident_or_keyword_name("Expected property name after '?.'")?;
                 expr = Expr::Member {
                     object: Box::new(expr),
                     property: prop.value,
@@ -1663,7 +1722,10 @@ impl Parser {
                         column: lp.column,
                     });
                 }
-                self.expect(TokenType::RPAREN, "Expected ')' after parenthesized expression")?;
+                self.expect(
+                    TokenType::RPAREN,
+                    "Expected ')' after parenthesized expression",
+                )?;
                 Ok(first)
             }
             TokenType::LBRACKET => {

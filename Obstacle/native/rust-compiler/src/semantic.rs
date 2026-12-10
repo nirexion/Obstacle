@@ -157,13 +157,32 @@ impl SemanticAnalyzer {
             ("quat_identity", "Quat", vec![]),
             ("mat4_identity", "Mat4", vec![]),
             ("ecs_spawn", "Entity", vec!["World", "String"]),
-            ("ecs_add_component", "Bool", vec!["World", "Entity", "String", "Any"]),
-            ("ecs_set_velocity", "Bool", vec!["World", "Entity", "Float64", "Float64", "Float64"]),
+            (
+                "ecs_add_component",
+                "Bool",
+                vec!["World", "Entity", "String", "Any"],
+            ),
+            (
+                "ecs_set_velocity",
+                "Bool",
+                vec!["World", "Entity", "Float64", "Float64", "Float64"],
+            ),
             ("ecs_query_count", "Int", vec!["World", "String"]),
             ("ecs_get_position", "Vec3", vec!["World", "Entity"]),
-            ("spawn_dynamic_actor", "Entity", vec!["World", "String", "Float64", "Float64", "Float64", "Float64", "Float64", "Float64"]),
+            (
+                "spawn_dynamic_actor",
+                "Entity",
+                vec![
+                    "World", "String", "Float64", "Float64", "Float64", "Float64", "Float64",
+                    "Float64",
+                ],
+            ),
             ("scene_create", "Scene", vec!["String"]),
-            ("scene_add_node", "Int", vec!["Scene", "String", "String", "Float64", "Float64", "Float64"]),
+            (
+                "scene_add_node",
+                "Int",
+                vec!["Scene", "String", "String", "Float64", "Float64", "Float64"],
+            ),
             ("scene_node_count", "Int", vec!["Scene"]),
             ("scene_export_gltf_summary", "String", vec!["Scene"]),
             ("create_default_stage", "Scene", vec!["String"]),
@@ -172,17 +191,49 @@ impl SemanticAnalyzer {
             ("sim_checksum", "Int", vec!["World"]),
             ("step_deterministic_60hz", "Int", vec!["World", "Int"]),
             ("world_bind_agent", "Bool", vec!["World", "Agent"]),
-            ("world_register_npc", "Entity", vec!["World", "NPC", "Float64", "Float64", "Float64"]),
-            ("reason_decompose_goal", "List[String]", vec!["Agent", "String"]),
-            ("reason_evaluate_plan", "Float64", vec!["Agent", "List[String]"]),
+            (
+                "world_register_npc",
+                "Entity",
+                vec!["World", "NPC", "Float64", "Float64", "Float64"],
+            ),
+            (
+                "reason_decompose_goal",
+                "List[String]",
+                vec!["Agent", "String"],
+            ),
+            (
+                "reason_evaluate_plan",
+                "Float64",
+                vec!["Agent", "List[String]"],
+            ),
             ("plan_and_score", "Float64", vec!["Agent", "String"]),
-            ("reason_reflect", "String", vec!["Agent", "String", "Float64"]),
-            ("memory_store", "Int", vec!["Agent", "String", "String", "String"]),
+            (
+                "reason_reflect",
+                "String",
+                vec!["Agent", "String", "Float64"],
+            ),
+            (
+                "memory_store",
+                "Int",
+                vec!["Agent", "String", "String", "String"],
+            ),
             ("memory_recall", "String", vec!["Agent", "String"]),
             ("memory_search", "List[String]", vec!["Agent", "String"]),
-            ("agent_execute_tool", "String", vec!["Agent", "String", "String"]),
-            ("npc_perceive_and_act", "String", vec!["NPC", "World", "String"]),
-            ("ai_generate_game_blueprint", "String", vec!["String", "String"]),
+            (
+                "agent_execute_tool",
+                "String",
+                vec!["Agent", "String", "String"],
+            ),
+            (
+                "npc_perceive_and_act",
+                "String",
+                vec!["NPC", "World", "String"],
+            ),
+            (
+                "ai_generate_game_blueprint",
+                "String",
+                vec!["String", "String"],
+            ),
         ];
 
         for (name, ret, params) in builtins {
@@ -324,13 +375,18 @@ impl SemanticAnalyzer {
         if expected == actual || expected == "Any" || actual == "Any" {
             return true;
         }
-        if self.active_generic_params.iter().any(|g| g == expected || g == actual) {
+        if self
+            .active_generic_params
+            .iter()
+            .any(|g| g == expected || g == actual)
+        {
             return true;
         }
         if Self::is_int_type(expected) && Self::is_int_type(actual) {
             return true;
         }
-        if Self::is_float_type(expected) && (Self::is_float_type(actual) || Self::is_int_type(actual))
+        if Self::is_float_type(expected)
+            && (Self::is_float_type(actual) || Self::is_int_type(actual))
         {
             return true;
         }
@@ -350,7 +406,9 @@ impl SemanticAnalyzer {
         {
             return true;
         }
-        if (expected.starts_with("Array") || expected.starts_with("List") || expected.starts_with("Vector"))
+        if (expected.starts_with("Array")
+            || expected.starts_with("List")
+            || expected.starts_with("Vector"))
             && (actual.starts_with("List[") || actual.starts_with("Array"))
         {
             return true;
@@ -374,15 +432,17 @@ impl SemanticAnalyzer {
             Expr::Binary { left, right, .. } => {
                 self.is_compile_time_const(left) && self.is_compile_time_const(right)
             }
-            Expr::Identifier { name, .. } => self
-                .resolve(name)
-                .map(|s| s.is_const)
-                .unwrap_or(false),
+            Expr::Identifier { name, .. } => {
+                self.resolve(name).map(|s| s.is_const).unwrap_or(false)
+            }
             _ => false,
         }
     }
 
-    pub fn analyze_and_inline_imports(&mut self, program: &mut Program) -> Result<(), CompilerDiagnostic> {
+    pub fn analyze_and_inline_imports(
+        &mut self,
+        program: &mut Program,
+    ) -> Result<(), CompilerDiagnostic> {
         let mut expanded_stmts = Vec::new();
         for stmt in program.statements.drain(..) {
             if let Stmt::ImportDecl {
@@ -420,7 +480,7 @@ impl SemanticAnalyzer {
         let rel = format!("{}.obs", module_path.replace('.', "/"));
         let mut candidate_paths: Vec<PathBuf> = Vec::new();
         if let Some(ref base) = self.base_dir {
-            candidate_paths.push(base.join(&rel));
+            candidate_paths.push(base.join(rel));
         }
 
         // All 22 official OBSTACLE v1.0 standard library modules + Generation 1 domain modules
@@ -574,7 +634,9 @@ impl SemanticAnalyzer {
                         dt
                     }
                     None => {
-                        if actual_type == "Int64" && (decl_keyword == "let" || decl_keyword == "mut") {
+                        if actual_type == "Int64"
+                            && (decl_keyword == "let" || decl_keyword == "mut")
+                        {
                             "Int".to_string()
                         } else {
                             actual_type
@@ -707,7 +769,11 @@ impl SemanticAnalyzer {
             } => {
                 let subj_type = self.infer_expr(subject)?;
                 if arms.is_empty() {
-                    return Err(self.error(*line, *column, "Match statement must have at least one arm"));
+                    return Err(self.error(
+                        *line,
+                        *column,
+                        "Match statement must have at least one arm",
+                    ));
                 }
                 for arm in arms {
                     if let Some(ref pat) = arm.pattern {
@@ -753,9 +819,10 @@ impl SemanticAnalyzer {
                     it_type[5..it_type.len() - 1].to_string()
                 } else if it_type == "Range" {
                     "Int64".to_string()
-                } else if it_type.starts_with("Array<") || it_type.starts_with("Vector<") {
-                    "Float64".to_string()
-                } else if it_type.starts_with("Tensor") {
+                } else if it_type.starts_with("Array<")
+                    || it_type.starts_with("Vector<")
+                    || it_type.starts_with("Tensor")
+                {
                     "Float64".to_string()
                 } else if it_type == "Any" {
                     "Any".to_string()
@@ -852,7 +919,8 @@ impl SemanticAnalyzer {
                 });
 
                 self.push_scope(format!("action:{}", name));
-                let prev_generics = std::mem::replace(&mut self.active_generic_params, generic_params.clone());
+                let prev_generics =
+                    std::mem::replace(&mut self.active_generic_params, generic_params.clone());
                 let fn_scope = self.scopes.last().unwrap().name.clone();
                 for p in params {
                     self.define_symbol(SymbolInfo {
@@ -985,7 +1053,10 @@ impl SemanticAnalyzer {
                         return Err(self.error(
                             *line,
                             *column,
-                            format!("Undefined resource '{}' in 'release' statement", target_name),
+                            format!(
+                                "Undefined resource '{}' in 'release' statement",
+                                target_name
+                            ),
                         ))
                     }
                 };
@@ -1142,7 +1213,10 @@ impl SemanticAnalyzer {
 
                 for prop in properties {
                     if decl_kind == "agent" && (prop.key == "control" || prop.key == "autonomy") {
-                        if let Expr::Identifier { name: ref cname, .. } = prop.value {
+                        if let Expr::Identifier {
+                            name: ref cname, ..
+                        } = prop.value
+                        {
                             if matches!(
                                 cname.as_str(),
                                 "unrestricted_os"
@@ -1216,11 +1290,7 @@ impl SemanticAnalyzer {
                     }
                     Ok(sym.obs_type.clone())
                 } else {
-                    Err(self.error(
-                        *line,
-                        *column,
-                        format!("Undefined identifier '{}'", name),
-                    ))
+                    Err(self.error(*line, *column, format!("Undefined identifier '{}'", name)))
                 }
             }
 
@@ -1446,7 +1516,13 @@ impl SemanticAnalyzer {
                 ))
             }
 
-            Expr::Range { start, end, line, column, .. } => {
+            Expr::Range {
+                start,
+                end,
+                line,
+                column,
+                ..
+            } => {
                 let st = self.infer_expr(start)?;
                 let et = self.infer_expr(end)?;
                 if (!Self::is_int_type(&st) && st != "Any")
@@ -1455,10 +1531,7 @@ impl SemanticAnalyzer {
                     return Err(self.error(
                         *line,
                         *column,
-                        format!(
-                            "Range bounds must be integers, got '{}' and '{}'",
-                            st, et
-                        ),
+                        format!("Range bounds must be integers, got '{}' and '{}'", st, et),
                     ));
                 }
                 Ok("List[Int]".to_string())
@@ -1568,7 +1641,15 @@ impl SemanticAnalyzer {
                 }
                 if matches!(
                     obj_t.as_str(),
-                    "World" | "Agent" | "Network" | "Model" | "Entity" | "Scene" | "System" | "NPC" | "Any"
+                    "World"
+                        | "Agent"
+                        | "Network"
+                        | "Model"
+                        | "Entity"
+                        | "Scene"
+                        | "System"
+                        | "NPC"
+                        | "Any"
                 ) {
                     return Ok("Any".to_string());
                 }

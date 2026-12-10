@@ -168,7 +168,11 @@ impl CallArg {
             Some(n) => format!("\"{}\"", json_escape(n)),
             None => "null".to_string(),
         };
-        format!("{{\"name\":{},\"value\":{}}}", name_field, self.value.to_json())
+        format!(
+            "{{\"name\":{},\"value\":{}}}",
+            name_field,
+            self.value.to_json()
+        )
     }
 }
 

@@ -2,15 +2,29 @@ name: OBSTACLE CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
+      - "fix/**"
+      - "feat/**"
   pull_request:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+
 jobs:
-  verify-compiler-and-toolchain:
-    name: Verify Python Compiler, OBIR VM, LSP, Formatter, Debugger, Modules & Workbench
+  stage-a-repository-validation:
+    name: "Stage A: Repository, Specification & Workflow Validation"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -21,62 +35,135 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Validate repository structure, v1.0 specification, and workflow YAML
+        run: |
+          python3 scripts/ci_validate_repo.py
+
+  native-cross-platform-matrix:
+    name: "Stages B, C & F: Native Rust + C++20 Runtime & E2E (${{ matrix.os }})"
+    needs: stage-a-repository-validation
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install stable Rust toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            Obstacle/native/rust-compiler/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Obstacle/native/rust-compiler/Cargo.lock', 'Obstacle/native/cpp-runtime/src/vm.cpp') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: "Stage C: Configure, build & test Native C++20 OBIR Virtual Machine (CMake + CTest)"
+        shell: bash
+        run: |
+          cmake -S Obstacle/native/cpp-runtime -B Obstacle/native/cpp-runtime/build
+          cmake --build Obstacle/native/cpp-runtime/build --config Release --parallel
+          ctest --test-dir Obstacle/native/cpp-runtime/build -C Release --output-on-failure -V
+
+      - name: "Stage B: Lint, test & build Native Rust Compiler (obs-native)"
+        shell: bash
+        run: |
+          cargo fmt --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --check
+          cargo clippy --manifest-path Obstacle/native/rust-compiler/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --nocapture
+          cargo build --release --manifest-path Obstacle/native/rust-compiler/Cargo.toml
+
+      - name: "Stage F: Execute cross-platform end-to-end .obs language verification"
+        shell: bash
+        run: |
+          python3 scripts/ci_verify_native_e2e.py
+
+      - name: Upload verified native compiler and C++20 VM binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: obstacle-native-binaries-${{ matrix.os }}
+          path: |
+            Obstacle/native/rust-compiler/target/release/obs-native*
+            Obstacle/native/cpp-runtime/build/obs-vm*
+          if-no-files-found: error
+
+  python-typescript-and-packaging:
+    name: "Stages D, E & G: Python Reference, TypeScript Workbench & Release Packaging"
+    needs: stage-a-repository-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "Obstacle/requirements.txt"
+
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
 
-      - name: Install Python test dependencies
+      - name: Install Python test and build dependencies
         run: |
           python3 -m pip install --upgrade pip setuptools wheel build
           python3 -m pip install -r Obstacle/requirements.txt
 
-      - name: Build and verify Native C++20 OBIR Virtual Machine (CMake + CTest) & Rust Compiler (Cargo)
+      - name: "Stage E: Install Node.js dependencies, compile VS Code extension, run TypeScript tests & production build"
         run: |
-          cmake -S Obstacle/native/cpp-runtime -B Obstacle/native/cpp-runtime/build
-          cmake --build Obstacle/native/cpp-runtime/build
-          ctest --test-dir Obstacle/native/cpp-runtime/build --output-on-failure -V
-          cargo test --manifest-path Obstacle/native/rust-compiler/Cargo.toml -- --nocapture
-          cargo build --release --manifest-path Obstacle/native/rust-compiler/Cargo.toml
-          ./Obstacle/native/rust-compiler/target/release/obs-native --version
-          ./Obstacle/native/rust-compiler/target/release/obs-native test
+          npm ci
+          ./node_modules/.bin/tsc -p Obstacle/editors/vscode/tsconfig.json
+          test -f Obstacle/editors/vscode/out/extension.js
+          npx --yes tsx --test src/obstacle/compiler.test.ts
+          npm run lint
+          npm run build
+          test -f dist/index.html
 
-      - name: Run Python compiler, OBIR, LSP, VS Code extension, formatter, debugger & module tests
+      - name: "Stage D: Run Python reference compiler unittest & pytest suites"
         run: |
           PYTHONPATH=Obstacle python3 -m unittest discover -s Obstacle/tests -p "test_*.py" -v
           PYTHONPATH=Obstacle pytest Obstacle/tests -v
 
-      - name: Clean-install obstacle-lang package into isolated prefix
+      - name: "Stage D: Verify isolated obstacle-lang package installation, compatibility CLI, formatter, debugger & OBIR validation"
         run: |
           bash scripts/install.sh --prefix /tmp/obs-ci-env --artifacts-dir dist/releases
           export PATH="/tmp/obs-ci-env/bin:$PATH"
-          cd /tmp
-          PYTHONPATH="" obs --version
-          PYTHONPATH="" obs --help
-          PYTHONPATH="" obs test
-
-      - name: Run end-to-end single-file and multi-file .obs programs via installed obs CLI
-        run: |
-          export PATH="/tmp/obs-ci-env/bin:$PATH"
+          (cd /tmp && PYTHONPATH="" obs --version && PYTHONPATH="" obs --help && PYTHONPATH="" obs test)
           for prog in hello.obs acceptance_sum.obs factorial.obs loops.obs variables_reassignment.obs arithmetic_precedence.obs conditionals.obs nested_blocks.obs; do
-            echo "==> Verifying Obstacle/examples/${prog}"
+            echo "==> Verifying Python reference CLI on Obstacle/examples/${prog}"
             PYTHONPATH="" obs check "Obstacle/examples/${prog}"
             PYTHONPATH="" obs run "Obstacle/examples/${prog}"
           done
-          echo "==> Verifying Multi-File Project (Obstacle/examples/multifile/main_project.obs)"
           PYTHONPATH="" obs check Obstacle/examples/multifile/main_project.obs
           PYTHONPATH="" obs run Obstacle/examples/multifile/main_project.obs
-
-      - name: Verify Formatter (obs fmt & obs fmt --check) and OBIR Debugger (obs debug)
-        run: |
-          export PATH="/tmp/obs-ci-env/bin:$PATH"
           PYTHONPATH="" obs fmt --check Obstacle/examples/multifile/main_project.obs
           PYTHONPATH="" obs fmt --check Obstacle/examples/multifile/math_utils.obs
           PYTHONPATH="" obs debug Obstacle/examples/factorial.obs -c "b 5; c; vars; bt; s; c"
-
-      - name: Validate OBIR build, execution, and malformed OBIR rejection
-        run: |
-          export PATH="/tmp/obs-ci-env/bin:$PATH"
           mkdir -p /tmp/obir-verify
           for prog in hello.obs factorial.obs nested_blocks.obs; do
             obir_out="/tmp/obir-verify/${prog%.obs}.obir"
@@ -92,36 +179,26 @@ jobs:
             exit 1
           fi
 
-      - name: Install Node.js dependencies and run TypeScript tests
-        run: |
-          npm ci
-          npx --yes tsx --test src/obstacle/compiler.test.ts
-          npm run build
-
-      - name: Build Python sdist and wheel distributions (after vite build clears dist/)
+      - name: "Stage G: Build Python distributions & VS Code VSIX and verify artifact integrity"
         run: |
           mkdir -p dist/releases
-          python -m build --sdist --wheel --outdir dist/releases Obstacle
+          python3 -m build --sdist --wheel --outdir dist/releases Obstacle
           python3 Obstacle/install_obstacle.py --artifacts-only --build-artifacts dist/releases
           if [ -f dist/releases/obstacle_lang-0.1.0.tar.gz ] && [ ! -f dist/releases/obstacle-lang-0.1.0.tar.gz ]; then
             cp dist/releases/obstacle_lang-0.1.0.tar.gz dist/releases/obstacle-lang-0.1.0.tar.gz
           fi
-
-      - name: Compile VS Code extension TypeScript and package VSIX
-        run: |
-          ./node_modules/.bin/tsc -p Obstacle/editors/vscode/tsconfig.json
-          test -f Obstacle/editors/vscode/out/extension.js
-          cd Obstacle/editors/vscode
-          npx --yes @vscode/vsce package --no-dependencies -o ../../../dist/releases/obstacle-language-0.1.1.vsix
-
-      - name: Verify release distribution and VSIX files exist before upload
-        run: |
-          test -f dist/releases/obstacle-lang-0.1.0.tar.gz
-          test -f dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
-          test -f dist/releases/obstacle-language-0.1.1.vsix
+          (cd Obstacle/editors/vscode && npx --yes @vscode/vsce package --no-dependencies -o ../../../dist/releases/obstacle-language-0.1.1.vsix)
+          test -f dist/index.html
+          test -s dist/releases/obstacle-lang-0.1.0.tar.gz
+          test -s dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
+          test -s dist/releases/obstacle-language-0.1.1.vsix
+          tar -tzf dist/releases/obstacle-lang-0.1.0.tar.gz >/dev/null
+          python3 -m zipfile -t dist/releases/obstacle_lang-0.1.0-py3-none-any.whl >/dev/null
+          python3 -m zipfile -t dist/releases/obstacle-language-0.1.1.vsix >/dev/null
+          (cd dist/releases && sha256sum obstacle-lang-0.1.0.tar.gz obstacle_lang-0.1.0-py3-none-any.whl obstacle-language-0.1.1.vsix > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           ls -lh dist/releases/
 
-      - name: Upload release distribution artifacts
+      - name: Upload verified release distribution artifacts
         uses: actions/upload-artifact@v4
         with:
           name: obstacle-lang-0.1.0-release-artifacts
@@ -129,5 +206,5 @@ jobs:
             dist/releases/obstacle-lang-0.1.0.tar.gz
             dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
             dist/releases/obstacle-language-0.1.1.vsix
+            dist/releases/SHA256SUMS.txt
           if-no-files-found: error
-

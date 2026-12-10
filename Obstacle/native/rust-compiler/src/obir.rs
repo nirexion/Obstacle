@@ -158,7 +158,11 @@ impl OBIRModule {
             .iter()
             .map(|f| format!("\"{}\":{}", json_escape(&f.name), f.to_json()))
             .collect();
-        let entry_json: Vec<String> = self.entry_instructions.iter().map(|i| i.to_json()).collect();
+        let entry_json: Vec<String> = self
+            .entry_instructions
+            .iter()
+            .map(|i| i.to_json())
+            .collect();
         let all_json: Vec<String> = self.instructions.iter().map(|i| i.to_json()).collect();
         let text_str = self.format_ir();
         format!(
@@ -191,6 +195,12 @@ pub struct OBIRGenerator {
     rescue_stack: Vec<(String, Option<String>)>, // (rescue_lbl, error_ident)
 }
 
+impl Default for OBIRGenerator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl OBIRGenerator {
     pub fn new() -> Self {
         Self {
@@ -212,6 +222,7 @@ impl OBIRGenerator {
         format!("L_{}_{}", prefix, self.label_counter)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_function(
         &mut self,
         name: &str,
@@ -713,11 +724,7 @@ impl OBIRGenerator {
                 });
             }
 
-            Stmt::LoopStmt {
-                body,
-                line,
-                column,
-            } => {
+            Stmt::LoopStmt { body, line, column } => {
                 let start_lbl = self.next_label("loop_start");
                 let end_lbl = self.next_label("loop_end");
                 out.push(OBIRInstruction {
@@ -1258,10 +1265,9 @@ impl OBIRGenerator {
                         };
                         ("CONST_FLOAT", s)
                     }
-                    LiteralValue::Bool(b) => (
-                        "CONST_BOOL",
-                        if *b { "true" } else { "false" }.to_string(),
-                    ),
+                    LiteralValue::Bool(b) => {
+                        ("CONST_BOOL", if *b { "true" } else { "false" }.to_string())
+                    }
                     LiteralValue::Str(s) => ("CONST_STR", s.clone()),
                     LiteralValue::Char(c) => ("CONST_STR", c.to_string()),
                 };

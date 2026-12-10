@@ -3,29 +3,83 @@ use crate::diagnostics::{json_escape, CompilerDiagnostic, DiagnosticPhase};
 /// Complete catalog of official OBSTACLE v1.0 reserved keywords.
 pub const RESERVED_KEYWORDS_V1: &[&str] = &[
     // Declarations
-    "store", "change", "seal",
+    "store",
+    "change",
+    "seal",
     // Functions
-    "action", "return", "async", "await",
+    "action",
+    "return",
+    "async",
+    "await",
     // Modules
-    "module", "import", "export", "private",
+    "module",
+    "import",
+    "export",
+    "private",
     // Types
-    "type", "data", "interface", "implement", "generic", "as",
+    "type",
+    "data",
+    "interface",
+    "implement",
+    "generic",
+    "as",
     // Control flow
-    "when", "otherwise", "match", "loop", "while", "for", "in", "break", "continue",
+    "when",
+    "otherwise",
+    "match",
+    "loop",
+    "while",
+    "for",
+    "in",
+    "break",
+    "continue",
     // Errors
-    "attempt", "rescue", "raise", "ensure", "recover",
+    "attempt",
+    "rescue",
+    "raise",
+    "ensure",
+    "recover",
     // Memory & Ownership
-    "own", "borrow", "share", "release",
+    "own",
+    "borrow",
+    "share",
+    "release",
     // Concurrency
-    "parallel", "spawn", "join", "atomic",
+    "parallel",
+    "spawn",
+    "join",
+    "atomic",
     // Compilation
-    "compile", "inline", "native", "unsafe",
+    "compile",
+    "inline",
+    "native",
+    "unsafe",
     // AI & AGI
-    "agent", "network", "model", "memory", "goal", "tool", "reason", "train", "infer", "allow",
+    "agent",
+    "network",
+    "model",
+    "memory",
+    "goal",
+    "tool",
+    "reason",
+    "train",
+    "infer",
+    "allow",
     // Game development
-    "world", "scene", "entity", "component", "system", "on", "physics", "render",
+    "world",
+    "scene",
+    "entity",
+    "component",
+    "system",
+    "on",
+    "physics",
+    "render",
     // Boolean & Logical
-    "true", "false", "and", "or", "not",
+    "true",
+    "false",
+    "and",
+    "or",
+    "not",
 ];
 
 pub fn is_reserved_keyword(word: &str) -> bool {
@@ -404,6 +458,7 @@ impl Lexer {
         }
     }
 
+    #[allow(clippy::comparison_chain)]
     pub fn tokenize(&self) -> Result<Vec<Token>, CompilerDiagnostic> {
         let mut tokens: Vec<Token> = Vec::new();
         let mut indent_stack: Vec<usize> = vec![0];
@@ -621,7 +676,8 @@ impl Lexer {
                 if ch.is_ascii_digit() {
                     let mut num_buf = String::new();
                     let mut is_float = false;
-                    while col_idx < n && (chars[col_idx].is_ascii_digit() || chars[col_idx] == '_') {
+                    while col_idx < n && (chars[col_idx].is_ascii_digit() || chars[col_idx] == '_')
+                    {
                         if chars[col_idx] != '_' {
                             num_buf.push(chars[col_idx]);
                         }
@@ -634,7 +690,9 @@ impl Lexer {
                         is_float = true;
                         num_buf.push('.');
                         col_idx += 1;
-                        while col_idx < n && (chars[col_idx].is_ascii_digit() || chars[col_idx] == '_') {
+                        while col_idx < n
+                            && (chars[col_idx].is_ascii_digit() || chars[col_idx] == '_')
+                        {
                             if chars[col_idx] != '_' {
                                 num_buf.push(chars[col_idx]);
                             }
@@ -658,7 +716,9 @@ impl Lexer {
                 // Identifier or Keyword
                 if ch.is_ascii_alphabetic() || ch == '_' {
                     let start = col_idx;
-                    while col_idx < n && (chars[col_idx].is_ascii_alphanumeric() || chars[col_idx] == '_') {
+                    while col_idx < n
+                        && (chars[col_idx].is_ascii_alphanumeric() || chars[col_idx] == '_')
+                    {
                         col_idx += 1;
                     }
                     let word: String = chars[start..col_idx].iter().collect();

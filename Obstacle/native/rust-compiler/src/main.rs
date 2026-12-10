@@ -44,30 +44,23 @@ fn main() -> ExitCode {
                 "OBSTACLE Compiler (obs) v1.0.0 [Native Rust 1.75 + C++20 OBIR VM v0.2.0, ABI 0x{:08x}]",
                 CppVmRuntime::abi_version()
             );
-            return ExitCode::SUCCESS;
+            ExitCode::SUCCESS
         }
         "--help" | "-h" => {
             print_help();
-            return ExitCode::SUCCESS;
+            ExitCode::SUCCESS
         }
-        "test" => {
-            return run_builtin_verification_suite();
-        }
-        "fmt" => {
-            return handle_fmt(&args[1..]);
-        }
-        "migrate" => {
-            return handle_migrate(&args[1..]);
-        }
-        "debug" => {
-            return handle_debug(&args[1..]);
-        }
-        "check" | "run" | "build" | "inspect" => {
-            return handle_file_command(subcmd, &args[1..]);
-        }
+        "test" => run_builtin_verification_suite(),
+        "fmt" => handle_fmt(&args[1..]),
+        "migrate" => handle_migrate(&args[1..]),
+        "debug" => handle_debug(&args[1..]),
+        "check" | "run" | "build" | "inspect" => handle_file_command(subcmd, &args[1..]),
         other => {
-            eprintln!("Unknown subcommand '{}'. Run 'obs --help' for usage.", other);
-            return ExitCode::from(1);
+            eprintln!(
+                "Unknown subcommand '{}'. Run 'obs --help' for usage.",
+                other
+            );
+            ExitCode::from(1)
         }
     }
 }
@@ -118,12 +111,19 @@ fn handle_fmt(args: &[String]) -> ExitCode {
             println!("[FormatOK] {} is canonically formatted.", bname);
             ExitCode::SUCCESS
         } else {
-            eprintln!("[FormatDiff] {} requires formatting (run 'obs fmt {}').", bname, bname);
+            eprintln!(
+                "[FormatDiff] {} requires formatting (run 'obs fmt {}').",
+                bname, bname
+            );
             ExitCode::from(1)
         }
     } else {
         if let Err(e) = fs::write(&filepath, &formatted) {
-            eprintln!("[FormatError] Failed writing '{}': {}", filepath.display(), e);
+            eprintln!(
+                "[FormatError] Failed writing '{}': {}",
+                filepath.display(),
+                e
+            );
             return ExitCode::from(1);
         }
         println!("[FormatOK] Formatted {}", bname);

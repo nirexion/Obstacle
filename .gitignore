@@ -13,3 +13,6 @@ __pycache__/
 Obstacle/native/cpp-runtime/build/
 Obstacle/native/rust-compiler/target/
 Obstacle/native/build/
+Obstacle/editors/vscode/out/
+bun.lock
+debug.keystore
