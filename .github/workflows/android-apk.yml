@@ -21,6 +21,8 @@ jobs:
     name: "Build OBSTACLE Android IDE APK"
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -106,12 +108,43 @@ jobs:
           (cd dist/apk && sha256sum obstacle-ide-debug.apk obstacle-ide-release.apk > APK_SHA256SUMS.txt && sha256sum -c APK_SHA256SUMS.txt)
           ls -lh dist/apk/
 
-      - name: Upload Android APK artifacts
+      - name: Upload direct installable Release APK (unarchived .apk)
         uses: actions/upload-artifact@v7
         with:
-          name: obstacle-android-ide-apk
-          path: |
-            dist/apk/obstacle-ide-debug.apk
-            dist/apk/obstacle-ide-release.apk
-            dist/apk/APK_SHA256SUMS.txt
+          name: obstacle-ide-release.apk
+          path: dist/apk/obstacle-ide-release.apk
+          archive: false
           if-no-files-found: error
+
+      - name: Upload direct installable Debug APK (unarchived .apk)
+        uses: actions/upload-artifact@v7
+        with:
+          name: obstacle-ide-debug.apk
+          path: dist/apk/obstacle-ide-debug.apk
+          archive: false
+          if-no-files-found: error
+
+      - name: Publish direct APK download to GitHub Release (android-latest)
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: android-latest
+          name: "OBSTACLE IDE Android APK (Latest)"
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          body: |
+            Direct installable Android APK builds of **OBSTACLE IDE** from commit `${{ github.sha }}`.
+            Download `obstacle-ide-release.apk` directly on Android and tap to install (no `.zip` extraction required).
+          files: |
+            dist/apk/obstacle-ide-release.apk
+            dist/apk/obstacle-ide-debug.apk
+            dist/apk/APK_SHA256SUMS.txt
+
+      - name: Write direct APK download links to Job Summary
+        run: |
+          {
+            echo "### OBSTACLE IDE Android APK (Direct Download — No ZIP)"
+            echo "- **Release APK (Direct):** https://github.com/${GITHUB_REPOSITORY}/releases/download/android-latest/obstacle-ide-release.apk"
+            echo "- **Debug APK (Direct):** https://github.com/${GITHUB_REPOSITORY}/releases/download/android-latest/obstacle-ide-debug.apk"
+          } >> "${GITHUB_STEP_SUMMARY}"
