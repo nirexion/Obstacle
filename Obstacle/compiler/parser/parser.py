@@ -5,34 +5,43 @@ from compiler.diagnostics.errors import ParseError
 from compiler.lexer.tokens import Token, TokenType
 from compiler.parser.ast_nodes import (
     ASTNode,
-    Program,
-    ModuleDecl,
-    ImportDecl,
-    Param,
-    FnDecl,
-    FieldDecl,
-    TypeDecl,
-    EnginePropDecl,
-    EngineDecl,
-    VarDecl,
-
+    AttemptStmt,
     AssignStmt,
-    IfBranch,
-    IfStmt,
-    ForStmt,
-    WhileStmt,
-    ReturnStmt,
-    ExprStmt,
-    LiteralExpr,
-    IdentifierExpr,
     BinaryExpr,
-    UnaryExpr,
+    BreakStmt,
     CallArg,
     CallExpr,
-    MemberExpr,
+    CastExpr,
+    ContinueStmt,
+    EngineDecl,
+    EnginePropDecl,
+    ExprStmt,
+    FieldDecl,
+    FnDecl,
+    ForStmt,
+    IdentifierExpr,
+    IfBranch,
+    IfStmt,
+    ImportDecl,
     IndexExpr,
     ListExpr,
+    LiteralExpr,
+    LoopStmt,
+    MatchArm,
+    MatchStmt,
+    MemberExpr,
+    ModuleDecl,
+    Param,
+    Program,
+    RaiseStmt,
+    RangeExpr,
+    ReturnStmt,
     TensorExpr,
+    TryPropagateExpr,
+    TypeDecl,
+    UnaryExpr,
+    VarDecl,
+    WhileStmt,
 )
 
 
@@ -81,17 +90,21 @@ class Parser:
             return self._advance()
         return None
 
-    def _expect(self, token_type: TokenType, message: str) -> Token:
-        tok = self._current()
-        if tok.type == token_type:
-            return self._advance()
-        raise ParseError(
-            f"{message} (got {tok.type.value} '{tok.lexeme}')",
+    def _error(self, message: str, tok: Token, suggestion: Optional[str] = None) -> ParseError:
+        return ParseError(
+            message,
             line=tok.line,
             column=tok.column,
             source_line=self._source_line(tok.line),
             filename=self.filename,
+            suggestion=suggestion,
         )
+
+    def _expect(self, token_type: TokenType, message: str, suggestion: Optional[str] = None) -> Token:
+        tok = self._current()
+        if tok.type == token_type:
+            return self._advance()
+        raise self._error(f"{message} (got {tok.type.value} '{tok.lexeme}')", tok, suggestion=suggestion)
 
     def _skip_newlines(self) -> None:
         while self._check(TokenType.NEWLINE):
@@ -117,20 +130,18 @@ class Parser:
     def _parse_module_decl(self) -> ModuleDecl:
         mod_tok = self._expect(TokenType.MODULE, "Expected 'module' keyword")
         name_tok = self._expect_identifier_or_type("Expected module name after 'module'")
+        parts = [name_tok.lexeme]
+        while self._match(TokenType.DOT):
+            part = self._expect_identifier_or_type("Expected identifier after '.' in module name")
+            parts.append(part.lexeme)
         self._expect_statement_end("Expected newline after module declaration")
-        return ModuleDecl(line=mod_tok.line, column=mod_tok.column, name=name_tok.lexeme)
+        return ModuleDecl(line=mod_tok.line, column=mod_tok.column, name=".".join(parts))
 
     def _expect_identifier_or_type(self, message: str) -> Token:
         tok = self._current()
         if tok.type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER):
             return self._advance()
-        raise ParseError(
-            f"{message} (got {tok.type.value} '{tok.lexeme}')",
-            line=tok.line,
-            column=tok.column,
-            source_line=self._source_line(tok.line),
-            filename=self.filename,
-        )
+        raise self._error(f"{message} (got {tok.type.value} '{tok.lexeme}')", tok)
 
     def _expect_statement_end(self, message: str) -> None:
         if self._check(TokenType.NEWLINE):
@@ -139,20 +150,14 @@ class Parser:
         if self._check(TokenType.EOF, TokenType.DEDENT):
             return
         tok = self._current()
-        raise ParseError(
-            f"{message} (got {tok.type.value} '{tok.lexeme}')",
-            line=tok.line,
-            column=tok.column,
-            source_line=self._source_line(tok.line),
-            filename=self.filename,
-        )
+        raise self._error(f"{message} (got {tok.type.value} '{tok.lexeme}')", tok)
 
     def _parse_top_level_stmt(self) -> ASTNode:
         if self._check(TokenType.IMPORT):
             return self._parse_import_decl()
-        if self._check(TokenType.FN):
+        if self._check(TokenType.FN, TokenType.ACTION):
             return self._parse_fn_decl()
-        if self._check(TokenType.TYPE, TokenType.STRUCT):
+        if self._check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA):
             return self._parse_type_decl()
         if (
             self._check(TokenType.IDENTIFIER)
@@ -259,20 +264,13 @@ class Parser:
             return LiteralExpr(line=id_tok.line, column=id_tok.column, value=id_tok.lexeme, literal_type="String")
         return self._parse_expression()
 
-
     def _parse_import_decl(self) -> ImportDecl:
         imp_tok = self._expect(TokenType.IMPORT, "Expected 'import' keyword")
         if self._check(TokenType.STRING_LITERAL):
             str_tok = self._advance()
             mod_path = str(str_tok.literal).strip()
             if not mod_path:
-                raise ParseError(
-                    "Import path cannot be empty",
-                    line=str_tok.line,
-                    column=str_tok.column,
-                    source_line=self._source_line(str_tok.line),
-                    filename=self.filename,
-                )
+                raise self._error("Import path cannot be empty", str_tok)
         else:
             first_tok = self._expect_identifier_or_type("Expected module name after 'import'")
             parts = [first_tok.lexeme]
@@ -281,12 +279,17 @@ class Parser:
                 parts.append(part_tok.lexeme)
             mod_path = ".".join(parts)
 
+        alias = mod_path.split(".")[-1].replace(".obs", "")
+        if self._match(TokenType.AS):
+            alias_tok = self._expect_identifier_or_type("Expected alias name after 'as' in import")
+            alias = alias_tok.lexeme
+
         self._expect_statement_end("Expected newline after import declaration")
         return ImportDecl(
             line=imp_tok.line,
             column=imp_tok.column,
             module_path=mod_path,
-            alias=mod_path.split(".")[-1].replace(".obs", ""),
+            alias=alias,
         )
 
     def _parse_type_expr(self) -> str:
@@ -298,26 +301,57 @@ class Parser:
                 inner_args.append(self._parse_type_expr())
             self._expect(TokenType.RBRACKET, "Expected ']' closing generic type arguments")
             type_str = f"{type_str}[{', '.join(inner_args)}]"
+        elif self._match(TokenType.LT):
+            inner_args = [self._parse_type_expr()]
+            while self._match(TokenType.COMMA):
+                inner_args.append(self._parse_type_expr())
+            self._expect(TokenType.GT, "Expected '>' closing generic type arguments")
+            type_str = f"{type_str}[{', '.join(inner_args)}]"
         return type_str
 
+    def _parse_optional_generic_params(self) -> List[str]:
+        generics: List[str] = []
+        if self._match(TokenType.LT):
+            generics.append(self._expect_identifier_or_type("Expected generic type parameter").lexeme)
+            while self._match(TokenType.COMMA):
+                if self._check(TokenType.GT):
+                    break
+                generics.append(self._expect_identifier_or_type("Expected generic type parameter").lexeme)
+            self._expect(TokenType.GT, "Expected '>' after generic type parameters")
+        return generics
+
     def _parse_fn_decl(self) -> FnDecl:
-        fn_tok = self._expect(TokenType.FN, "Expected 'fn'")
-        name_tok = self._expect(TokenType.IDENTIFIER, "Expected function name after 'fn'")
+        fn_tok = self._advance() if self._check(TokenType.FN, TokenType.ACTION) else self._expect(TokenType.FN, "Expected 'fn' or 'action'")
+        name_tok = self._expect(TokenType.IDENTIFIER, f"Expected function name after '{fn_tok.lexeme}'")
+        generic_params = self._parse_optional_generic_params()
         self._expect(TokenType.LPAREN, "Expected '(' after function name")
 
         params: List[Param] = []
+        self._skip_newlines()
         if not self._check(TokenType.RPAREN):
             params.append(self._parse_param())
             while self._match(TokenType.COMMA):
+                self._skip_newlines()
+                if self._check(TokenType.RPAREN):
+                    break
                 params.append(self._parse_param())
-
+        self._skip_newlines()
         self._expect(TokenType.RPAREN, "Expected ')' after function parameters")
 
         return_type = "Void"
+        return_type_explicit = False
         if self._match(TokenType.ARROW):
             return_type = self._parse_type_expr()
+            return_type_explicit = True
+        elif fn_tok.type == TokenType.FN:
+            # Preserve exact v0.1 behavior for `fn` declarations without `->`: explicit Void
+            return_type_explicit = True
 
-        self._expect(TokenType.COLON, "Expected ':' before function body")
+        self._expect(
+            TokenType.COLON,
+            "Expected ':' before function body",
+            suggestion=f"Add ':' at the end of the '{fn_tok.lexeme} {name_tok.lexeme}(...)' header line.",
+        )
         body = self._parse_block()
         return FnDecl(
             line=fn_tok.line,
@@ -326,25 +360,38 @@ class Parser:
             params=params,
             return_type=return_type,
             body=body,
+            return_type_explicit=return_type_explicit,
+            generic_params=generic_params,
         )
 
     def _parse_param(self) -> Param:
         p_tok = self._expect(TokenType.IDENTIFIER, "Expected parameter name")
-        self._expect(TokenType.COLON, f"Expected ':' and type annotation for parameter '{p_tok.lexeme}'")
-        p_type = self._parse_type_expr()
+        p_type = "Any"
+        if self._match(TokenType.COLON):
+            p_type = self._parse_type_expr()
+        default_val: Optional[ASTNode] = None
+        if self._match(TokenType.ASSIGN):
+            default_val = self._parse_expression()
         return Param(
             name=p_tok.lexeme,
             type_annotation=p_type,
             line=p_tok.line,
             column=p_tok.column,
+            default_value=default_val,
         )
 
     def _parse_type_decl(self) -> TypeDecl:
-        type_tok = self._advance() if self._check(TokenType.TYPE, TokenType.STRUCT) else self._expect(TokenType.TYPE, "Expected 'type' or 'struct'")
-        name_tok = self._expect_identifier_or_type("Expected custom type name after 'type'")
+        type_tok = (
+            self._advance()
+            if self._check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA)
+            else self._expect(TokenType.TYPE, "Expected 'type', 'struct', or 'data'")
+        )
+        name_tok = self._expect_identifier_or_type(f"Expected custom type name after '{type_tok.lexeme}'")
+        generic_params = self._parse_optional_generic_params()
         self._expect(TokenType.COLON, "Expected ':' after custom type name")
         self._expect(TokenType.NEWLINE, "Expected newline after type header")
-        self._expect(TokenType.INDENT, "Expected indented field declarations inside 'type'")
+        self._skip_newlines()
+        self._expect(TokenType.INDENT, f"Expected indented field declarations inside '{type_tok.lexeme}'")
 
         fields: List[FieldDecl] = []
         self._skip_newlines()
@@ -365,24 +412,27 @@ class Parser:
 
         self._expect(TokenType.DEDENT, "Expected end of indented type block")
         if not fields:
-            raise ParseError(
+            raise self._error(
                 f"Custom type '{name_tok.lexeme}' must declare at least one field",
-                line=type_tok.line,
-                column=type_tok.column,
-                source_line=self._source_line(type_tok.line),
-                filename=self.filename,
+                type_tok,
+                suggestion=f"Add at least one 'field_name: Type' line inside '{type_tok.lexeme} {name_tok.lexeme}:'.",
             )
         return TypeDecl(
             line=type_tok.line,
             column=type_tok.column,
             name=name_tok.lexeme,
             fields=fields,
+            generic_params=generic_params,
         )
 
     def _parse_block(self) -> List[ASTNode]:
         self._expect(TokenType.NEWLINE, "Expected newline before indented block")
         self._skip_newlines()
-        self._expect(TokenType.INDENT, "Expected indented block")
+        self._expect(
+            TokenType.INDENT,
+            "Expected indented block",
+            suggestion="Indent the statements inside this block with 4 spaces.",
+        )
         stmts: List[ASTNode] = []
         self._skip_newlines()
         while not self._check(TokenType.DEDENT, TokenType.EOF):
@@ -392,30 +442,86 @@ class Parser:
         return stmts
 
     def _parse_statement(self) -> ASTNode:
-        if self._check(TokenType.LET, TokenType.MUT):
+        if self._check(TokenType.LET, TokenType.MUT, TokenType.STORE, TokenType.CHANGE, TokenType.SEAL):
             return self._parse_var_decl()
-        if self._check(TokenType.IF):
+        if self._check(TokenType.IF, TokenType.WHEN):
             return self._parse_if_stmt()
         if self._check(TokenType.FOR):
             return self._parse_for_stmt()
         if self._check(TokenType.WHILE):
             return self._parse_while_stmt()
+        if self._check(TokenType.LOOP):
+            return self._parse_loop_stmt()
+        if self._check(TokenType.BREAK):
+            tok = self._advance()
+            self._expect_statement_end("Expected newline after 'break'")
+            return BreakStmt(line=tok.line, column=tok.column)
+        if self._check(TokenType.CONTINUE):
+            tok = self._advance()
+            self._expect_statement_end("Expected newline after 'continue'")
+            return ContinueStmt(line=tok.line, column=tok.column)
+        if self._check(TokenType.MATCH):
+            return self._parse_match_stmt()
+        if self._check(TokenType.ATTEMPT):
+            return self._parse_attempt_stmt()
+        if self._check(TokenType.RAISE):
+            return self._parse_raise_stmt()
         if self._check(TokenType.RETURN):
             return self._parse_return_stmt()
-        if self._check(TokenType.FN):
+        if self._check(TokenType.FN, TokenType.ACTION):
             return self._parse_fn_decl()
+        if self._check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA):
+            return self._parse_type_decl()
         return self._parse_assignment_or_expr_stmt()
 
-    def _parse_var_decl(self) -> VarDecl:
+    def _parse_var_decl(self) -> ASTNode:
         kw_tok = self._advance()
-        mutable = kw_tok.type == TokenType.MUT
+        is_change = kw_tok.type == TokenType.CHANGE
+        is_const = kw_tok.type == TokenType.SEAL
+        mutable = kw_tok.type in (TokenType.MUT, TokenType.CHANGE)
+
+        # Support `change obj.field = val`, `change arr[0] = val`, or `change count += 1`
+        if is_change and self._check(TokenType.IDENTIFIER) and self._peek().type in (
+            TokenType.DOT,
+            TokenType.LBRACKET,
+            TokenType.PLUS_ASSIGN,
+            TokenType.MINUS_ASSIGN,
+            TokenType.STAR_ASSIGN,
+            TokenType.SLASH_ASSIGN,
+        ):
+            target_expr = self._parse_postfix()
+            if not isinstance(target_expr, (IdentifierExpr, MemberExpr, IndexExpr)):
+                raise self._error("Invalid assignment target after 'change'", kw_tok)
+            if not self._check(
+                TokenType.ASSIGN,
+                TokenType.PLUS_ASSIGN,
+                TokenType.MINUS_ASSIGN,
+                TokenType.STAR_ASSIGN,
+                TokenType.SLASH_ASSIGN,
+            ):
+                raise self._error("Expected assignment operator ('=', '+=', '-=', '*=', '/=') after 'change' target", self._current())
+            op_tok = self._advance()
+            rhs = self._parse_expression()
+            self._expect_statement_end("Expected newline after assignment")
+            return AssignStmt(
+                line=kw_tok.line,
+                column=kw_tok.column,
+                target=target_expr,
+                operator=op_tok.lexeme,
+                value=rhs,
+            )
+
         name_tok = self._expect(TokenType.IDENTIFIER, f"Expected variable name after '{kw_tok.lexeme}'")
 
         type_annotation: Optional[str] = None
         if self._match(TokenType.COLON):
             type_annotation = self._parse_type_expr()
 
-        self._expect(TokenType.ASSIGN, f"Expected '=' in declaration of '{name_tok.lexeme}'")
+        self._expect(
+            TokenType.ASSIGN,
+            f"Expected '=' in declaration of '{name_tok.lexeme}'",
+            suggestion=f"Example: {kw_tok.lexeme} {name_tok.lexeme} = value",
+        )
         init_expr = self._parse_expression()
         self._expect_statement_end("Expected newline after variable declaration")
 
@@ -426,12 +532,19 @@ class Parser:
             mutable=mutable,
             type_annotation=type_annotation,
             initializer=init_expr,
+            is_const=is_const,
+            is_change=is_change,
         )
 
     def _parse_if_stmt(self) -> IfStmt:
-        if_tok = self._expect(TokenType.IF, "Expected 'if'")
+        if_tok = self._advance()  # 'if' or 'when'
+        kw_name = if_tok.lexeme
         cond = self._parse_expression()
-        self._expect(TokenType.COLON, "Expected ':' after 'if' condition")
+        self._expect(
+            TokenType.COLON,
+            f"Expected ':' after '{kw_name}' condition",
+            suggestion=f"End the '{kw_name}' line with ':' before the indented block.",
+        )
         body = self._parse_block()
 
         branches: List[IfBranch] = [
@@ -439,10 +552,17 @@ class Parser:
         ]
 
         self._skip_newlines()
-        while self._check(TokenType.ELIF):
+        while self._check(TokenType.ELIF) or (
+            self._check(TokenType.OTHERWISE) and self._peek().type == TokenType.WHEN
+        ):
             elif_tok = self._advance()
+            if elif_tok.type == TokenType.OTHERWISE:
+                self._advance()  # consume 'when'
+                branch_kw = "otherwise when"
+            else:
+                branch_kw = "elif"
             elif_cond = self._parse_expression()
-            self._expect(TokenType.COLON, "Expected ':' after 'elif' condition")
+            self._expect(TokenType.COLON, f"Expected ':' after '{branch_kw}' condition")
             elif_body = self._parse_block()
             branches.append(
                 IfBranch(
@@ -455,9 +575,9 @@ class Parser:
             self._skip_newlines()
 
         else_body: Optional[List[ASTNode]] = None
-        if self._check(TokenType.ELSE):
-            self._advance()
-            self._expect(TokenType.COLON, "Expected ':' after 'else'")
+        if self._check(TokenType.ELSE, TokenType.OTHERWISE):
+            else_tok = self._advance()
+            self._expect(TokenType.COLON, f"Expected ':' after '{else_tok.lexeme}'")
             else_body = self._parse_block()
 
         return IfStmt(
@@ -494,6 +614,112 @@ class Parser:
             body=body,
         )
 
+    def _parse_loop_stmt(self) -> LoopStmt:
+        loop_tok = self._expect(TokenType.LOOP, "Expected 'loop'")
+        count_expr: Optional[ASTNode] = None
+        if not self._check(TokenType.COLON):
+            count_expr = self._parse_expression()
+        self._expect(TokenType.COLON, "Expected ':' after 'loop' header")
+        body = self._parse_block()
+        return LoopStmt(
+            line=loop_tok.line,
+            column=loop_tok.column,
+            count_expr=count_expr,
+            body=body,
+        )
+
+    def _parse_match_stmt(self) -> MatchStmt:
+        match_tok = self._expect(TokenType.MATCH, "Expected 'match'")
+        subject = self._parse_expression()
+        self._expect(TokenType.COLON, "Expected ':' after 'match' expression")
+        self._expect(TokenType.NEWLINE, "Expected newline after 'match' header")
+        self._skip_newlines()
+        self._expect(TokenType.INDENT, "Expected indented match arms")
+
+        arms: List[MatchArm] = []
+        self._skip_newlines()
+        while not self._check(TokenType.DEDENT, TokenType.EOF):
+            arm_tok = self._current()
+            pattern: Optional[ASTNode]
+            if self._check(TokenType.OTHERWISE):
+                self._advance()
+                pattern = None
+            elif self._check(TokenType.IDENTIFIER) and self._current().lexeme == "_":
+                self._advance()
+                pattern = None
+            else:
+                pattern = self._parse_expression()
+
+            self._expect(
+                TokenType.FAT_ARROW,
+                "Expected '=>' after match pattern",
+                suggestion="Write match arms as: pattern => statement",
+            )
+            if self._check(TokenType.NEWLINE):
+                arm_body = self._parse_block()
+            else:
+                arm_body = [self._parse_statement()]
+            arms.append(MatchArm(pattern=pattern, body=arm_body, line=arm_tok.line, column=arm_tok.column))
+            self._skip_newlines()
+
+        self._expect(TokenType.DEDENT, "Expected end of 'match' block")
+        if not arms:
+            raise self._error("Match statement must contain at least one arm", match_tok)
+        return MatchStmt(line=match_tok.line, column=match_tok.column, subject=subject, arms=arms)
+
+    def _parse_attempt_stmt(self) -> AttemptStmt:
+        att_tok = self._expect(TokenType.ATTEMPT, "Expected 'attempt'")
+        self._expect(TokenType.COLON, "Expected ':' after 'attempt'")
+        try_body = self._parse_block()
+
+        rescue_var: Optional[str] = None
+        rescue_body: Optional[List[ASTNode]] = None
+        ensure_body: Optional[List[ASTNode]] = None
+
+        self._skip_newlines()
+        if self._match(TokenType.RESCUE):
+            if self._check(TokenType.IDENTIFIER):
+                rescue_var = self._advance().lexeme
+                if self._match(TokenType.COLON) and not self._check(TokenType.NEWLINE):
+                    # Optional type annotation: `rescue err: Error:`
+                    self._parse_type_expr()
+                    self._expect(TokenType.COLON, "Expected ':' after rescue error type")
+                else:
+                    # The ':' was already consumed if `rescue err:`!
+                    # Backtrack check: if previous token was COLON, we're ready for block.
+                    if self.tokens[self.pos - 1].type != TokenType.COLON:
+                        self._expect(TokenType.COLON, "Expected ':' after rescue variable name")
+            else:
+                self._expect(TokenType.COLON, "Expected ':' after 'rescue'")
+            rescue_body = self._parse_block()
+
+        self._skip_newlines()
+        if self._match(TokenType.ENSURE):
+            self._expect(TokenType.COLON, "Expected ':' after 'ensure'")
+            ensure_body = self._parse_block()
+
+        if rescue_body is None and ensure_body is None:
+            raise self._error(
+                "'attempt' block must be followed by 'rescue:' or 'ensure:'",
+                att_tok,
+                suggestion="Add a 'rescue err:' block to handle errors or an 'ensure:' block for cleanup.",
+            )
+
+        return AttemptStmt(
+            line=att_tok.line,
+            column=att_tok.column,
+            try_body=try_body,
+            rescue_var=rescue_var,
+            rescue_body=rescue_body,
+            ensure_body=ensure_body,
+        )
+
+    def _parse_raise_stmt(self) -> RaiseStmt:
+        raise_tok = self._expect(TokenType.RAISE, "Expected 'raise'")
+        msg_expr = self._parse_expression()
+        self._expect_statement_end("Expected newline after 'raise' statement")
+        return RaiseStmt(line=raise_tok.line, column=raise_tok.column, message_expr=msg_expr)
+
     def _parse_return_stmt(self) -> ReturnStmt:
         ret_tok = self._expect(TokenType.RETURN, "Expected 'return'")
         if self._check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF):
@@ -514,13 +740,7 @@ class Parser:
         ):
             op_tok = self._advance()
             if not isinstance(expr, (IdentifierExpr, MemberExpr, IndexExpr)):
-                raise ParseError(
-                    "Invalid assignment target",
-                    line=op_tok.line,
-                    column=op_tok.column,
-                    source_line=self._source_line(op_tok.line),
-                    filename=self.filename,
-                )
+                raise self._error("Invalid assignment target", op_tok)
             rhs = self._parse_expression()
             self._expect_statement_end("Expected newline after assignment")
             return AssignStmt(
@@ -569,11 +789,25 @@ class Parser:
         return expr
 
     def _parse_comparison(self) -> ASTNode:
-        expr = self._parse_additive()
+        expr = self._parse_range()
         while self._check(TokenType.LT, TokenType.LTE, TokenType.GT, TokenType.GTE):
             op = self._advance()
-            right = self._parse_additive()
+            right = self._parse_range()
             expr = BinaryExpr(line=expr.line, column=expr.column, left=expr, operator=op.lexeme, right=right)
+        return expr
+
+    def _parse_range(self) -> ASTNode:
+        expr = self._parse_additive()
+        if self._check(TokenType.DOT_DOT, TokenType.DOT_DOT_EQ):
+            op = self._advance()
+            right = self._parse_additive()
+            return RangeExpr(
+                line=expr.line,
+                column=expr.column,
+                start=expr,
+                end=right,
+                inclusive=(op.type == TokenType.DOT_DOT_EQ),
+            )
         return expr
 
     def _parse_additive(self) -> ASTNode:
@@ -585,11 +819,18 @@ class Parser:
         return expr
 
     def _parse_multiplicative(self) -> ASTNode:
-        expr = self._parse_power()
+        expr = self._parse_cast()
         while self._check(TokenType.STAR, TokenType.SLASH, TokenType.PERCENT, TokenType.AT):
             op = self._advance()
-            right = self._parse_power()
+            right = self._parse_cast()
             expr = BinaryExpr(line=expr.line, column=expr.column, left=expr, operator=op.lexeme, right=right)
+        return expr
+
+    def _parse_cast(self) -> ASTNode:
+        expr = self._parse_power()
+        while self._match(TokenType.AS):
+            target_type = self._parse_type_expr()
+            expr = CastExpr(line=expr.line, column=expr.column, expr=expr, target_type=target_type)
         return expr
 
     def _parse_power(self) -> ASTNode:
@@ -611,10 +852,15 @@ class Parser:
         while True:
             if self._match(TokenType.LPAREN):
                 args: List[CallArg] = []
+                self._skip_newlines()
                 if not self._check(TokenType.RPAREN):
                     args.append(self._parse_call_arg())
                     while self._match(TokenType.COMMA):
+                        self._skip_newlines()
+                        if self._check(TokenType.RPAREN):
+                            break
                         args.append(self._parse_call_arg())
+                self._skip_newlines()
                 self._expect(TokenType.RPAREN, "Expected ')' after arguments")
                 expr = CallExpr(line=expr.line, column=expr.column, callee=expr, args=args)
             elif self._match(TokenType.DOT):
@@ -634,14 +880,16 @@ class Parser:
                     object_expr=expr,
                     index_expr=idx_expr,
                 )
+            elif self._match(TokenType.QUESTION):
+                expr = TryPropagateExpr(line=expr.line, column=expr.column, expr=expr)
             else:
                 break
         return expr
 
     def _parse_call_arg(self) -> CallArg:
-        if self._check(TokenType.IDENTIFIER) and self._peek().type == TokenType.COLON:
+        if self._check(TokenType.IDENTIFIER) and self._peek().type in (TokenType.COLON, TokenType.ASSIGN):
             name_tok = self._advance()
-            self._advance()  # Consume ':'
+            self._advance()  # Consume ':' or '='
             val = self._parse_expression()
             return CallArg(value=val, name=name_tok.lexeme)
         return CallArg(value=self._parse_expression(), name=None)
@@ -671,25 +919,28 @@ class Parser:
             return IdentifierExpr(line=tok.line, column=tok.column, name=tok.lexeme)
 
         if self._match(TokenType.LPAREN):
+            self._skip_newlines()
             inner = self._parse_expression()
+            self._skip_newlines()
             self._expect(TokenType.RPAREN, "Expected ')' after parenthesized expression")
             return inner
 
         if self._match(TokenType.LBRACKET):
             elements: List[ASTNode] = []
+            self._skip_newlines()
             if not self._check(TokenType.RBRACKET):
                 elements.append(self._parse_expression())
                 while self._match(TokenType.COMMA):
+                    self._skip_newlines()
                     if self._check(TokenType.RBRACKET):
                         break
                     elements.append(self._parse_expression())
+            self._skip_newlines()
             self._expect(TokenType.RBRACKET, "Expected ']' at end of list literal")
             return ListExpr(line=tok.line, column=tok.column, elements=elements)
 
-        raise ParseError(
+        raise self._error(
             f"Unexpected token {tok.type.value} '{tok.lexeme}' in expression",
-            line=tok.line,
-            column=tok.column,
-            source_line=self._source_line(tok.line),
-            filename=self.filename,
+            tok,
+            suggestion="Check for a missing value, operator, or closing delimiter on this line.",
         )

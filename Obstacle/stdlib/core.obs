@@ -1,5 +1,29 @@
-# OBSTACLE Standard Library — Generation 1 `core` Module
+# OBSTACLE Standard Library — Core Module (Generation 2)
+# Foundational constants, Result/Option utilities, and assertion helpers.
+
 module core
 
-let OBSTACLE_GENERATION: Int = 1
-let OBSTACLE_VERSION: String = "0.1.0-gen1"
+let OBSTACLE_GENERATION: Int = 2
+let OBSTACLE_VERSION: String = "0.2.0-gen2"
+
+action expect_ok(res: Result, fallback: Any) -> Any:
+    when is_ok(res):
+        return unwrap(res)
+    otherwise:
+        return fallback
+
+action expect_some(opt: Option, fallback: Any) -> Any:
+    when is_some(opt):
+        return unwrap(opt)
+    otherwise:
+        return fallback
+
+action safe_divide(numerator: Float64, denominator: Float64) -> Result:
+    when denominator == 0.0:
+        return Err("Division by zero")
+    return Ok(numerator / denominator)
+
+action require_positive(value: Int, label: Text) -> Result:
+    when value <= 0:
+        return Err(label + " must be positive, got " + str(value))
+    return Ok(value)

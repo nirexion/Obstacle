@@ -39,18 +39,22 @@ class ImportDecl(ASTNode):
 @dataclass
 class Param:
     name: str
-    type_annotation: str
-    line: int
-    column: int
+    type_annotation: str = "Any"
+    line: int = 1
+    column: int = 1
+    default_value: Optional[ASTNode] = None
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "kind": "Param",
             "name": self.name,
             "type_annotation": self.type_annotation,
             "line": self.line,
             "column": self.column,
         }
+        if self.default_value is not None:
+            data["default_value"] = self.default_value.to_dict()
+        return data
 
 
 @dataclass
@@ -59,9 +63,11 @@ class FnDecl(ASTNode):
     params: List[Param]
     return_type: str
     body: List[ASTNode]
+    return_type_explicit: bool = True
+    generic_params: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "kind": "FnDecl",
             "name": self.name,
             "params": [p.to_dict() for p in self.params],
@@ -70,6 +76,9 @@ class FnDecl(ASTNode):
             "line": self.line,
             "column": self.column,
         }
+        if self.generic_params:
+            data["generic_params"] = self.generic_params
+        return data
 
 
 @dataclass
@@ -93,15 +102,19 @@ class FieldDecl:
 class TypeDecl(ASTNode):
     name: str
     fields: List[FieldDecl]
+    generic_params: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "kind": "TypeDecl",
             "name": self.name,
             "fields": [f.to_dict() for f in self.fields],
             "line": self.line,
             "column": self.column,
         }
+        if self.generic_params:
+            data["generic_params"] = self.generic_params
+        return data
 
 
 @dataclass
@@ -140,16 +153,18 @@ class EngineDecl(ASTNode):
         }
 
 
-
 @dataclass
 class VarDecl(ASTNode):
     name: str
     mutable: bool
     type_annotation: Optional[str]
     initializer: ASTNode
+    is_const: bool = False
+    is_change: bool = False
+    is_reassignment: bool = False
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "kind": "VarDecl",
             "name": self.name,
             "mutable": self.mutable,
@@ -158,6 +173,9 @@ class VarDecl(ASTNode):
             "line": self.line,
             "column": self.column,
         }
+        if self.is_const:
+            data["is_const"] = True
+        return data
 
 
 @dataclass
@@ -235,6 +253,96 @@ class WhileStmt(ASTNode):
             "kind": "WhileStmt",
             "condition": self.condition.to_dict(),
             "body": [s.to_dict() for s in self.body],
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class LoopStmt(ASTNode):
+    count_expr: Optional[ASTNode]
+    body: List[ASTNode]
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "LoopStmt",
+            "count_expr": self.count_expr.to_dict() if self.count_expr else None,
+            "body": [s.to_dict() for s in self.body],
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class BreakStmt(ASTNode):
+    def to_dict(self) -> dict:
+        return {"kind": "BreakStmt", "line": self.line, "column": self.column}
+
+
+@dataclass
+class ContinueStmt(ASTNode):
+    def to_dict(self) -> dict:
+        return {"kind": "ContinueStmt", "line": self.line, "column": self.column}
+
+
+@dataclass
+class MatchArm:
+    pattern: Optional[ASTNode]  # None represents wildcard (`_` or `otherwise`)
+    body: List[ASTNode]
+    line: int
+    column: int
+
+    def to_dict(self) -> dict:
+        return {
+            "pattern": self.pattern.to_dict() if self.pattern else "_",
+            "body": [s.to_dict() for s in self.body],
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class MatchStmt(ASTNode):
+    subject: ASTNode
+    arms: List[MatchArm]
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "MatchStmt",
+            "subject": self.subject.to_dict(),
+            "arms": [a.to_dict() for a in self.arms],
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class AttemptStmt(ASTNode):
+    try_body: List[ASTNode]
+    rescue_var: Optional[str] = None
+    rescue_body: Optional[List[ASTNode]] = None
+    ensure_body: Optional[List[ASTNode]] = None
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "AttemptStmt",
+            "try_body": [s.to_dict() for s in self.try_body],
+            "rescue_var": self.rescue_var,
+            "rescue_body": [s.to_dict() for s in self.rescue_body] if self.rescue_body is not None else None,
+            "ensure_body": [s.to_dict() for s in self.ensure_body] if self.ensure_body is not None else None,
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class RaiseStmt(ASTNode):
+    message_expr: ASTNode
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "RaiseStmt",
+            "message": self.message_expr.to_dict(),
             "line": self.line,
             "column": self.column,
         }
@@ -321,6 +429,51 @@ class UnaryExpr(ASTNode):
             "kind": "UnaryExpr",
             "operator": self.operator,
             "operand": self.operand.to_dict(),
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class RangeExpr(ASTNode):
+    start: ASTNode
+    end: ASTNode
+    inclusive: bool = False
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "RangeExpr",
+            "start": self.start.to_dict(),
+            "end": self.end.to_dict(),
+            "inclusive": self.inclusive,
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class CastExpr(ASTNode):
+    expr: ASTNode
+    target_type: str
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "CastExpr",
+            "expr": self.expr.to_dict(),
+            "target_type": self.target_type,
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class TryPropagateExpr(ASTNode):
+    expr: ASTNode
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "TryPropagateExpr",
+            "expr": self.expr.to_dict(),
             "line": self.line,
             "column": self.column,
         }

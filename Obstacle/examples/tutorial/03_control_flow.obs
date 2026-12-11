@@ -1,0 +1,18 @@
+# Lesson 3: Decisions & Pattern Matching
+# Use `when / otherwise when / otherwise` and `match` for clear control flow.
+
+store temperature = 24
+
+when temperature >= 30:
+    show("Weather: Hot")
+otherwise when temperature >= 18:
+    show("Weather: Pleasant")
+otherwise:
+    show("Weather: Cool")
+
+store grade_code = 2
+match grade_code:
+    1 => show("Rank: Gold")
+    2 => show("Rank: Silver")
+    3 => show("Rank: Bronze")
+    otherwise => show("Rank: Participant")

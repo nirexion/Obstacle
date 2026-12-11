@@ -1,0 +1,5 @@
+# Lesson 1: Hello World & Output
+# Run with: python3 Obstacle/cli/obs.py run Obstacle/examples/tutorial/01_hello.obs
+
+show("Hello, OBSTACLE!")
+show("Welcome to universal programming.")

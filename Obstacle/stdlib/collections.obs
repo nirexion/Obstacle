@@ -1,5 +1,5 @@
-# OBSTACLE Standard Library — Generation 1 `collections` Module
-# Functional collection helpers and immutable list operations
+# OBSTACLE Standard Library — Collections Module (Generation 2)
+# Working list and map utilities built on OBSTACLE's runtime primitives.
 
 module collections
 
@@ -13,3 +13,29 @@ fn list_contains_str(items: List[String], needle: String) -> Bool:
         if item == needle:
             return true
     return false
+
+action list_last(items: List[Any], fallback: Any) -> Any:
+    when len(items) == 0:
+        return fallback
+    return items[len(items) - 1]
+
+action list_is_empty(items: List[Any]) -> Bool:
+    return len(items) == 0
+
+action list_sum_ints(numbers: List[Int]) -> Int:
+    change total: Int = 0
+    for n in numbers:
+        change total += n
+    return total
+
+action list_count_greater(numbers: List[Int], threshold: Int) -> Int:
+    change count: Int = 0
+    for n in numbers:
+        when n > threshold:
+            change count += 1
+    return count
+
+action map_get_or(table: Map, key: Text, fallback: Any) -> Any:
+    when map_has(table, key):
+        return map_get(table, key)
+    return fallback

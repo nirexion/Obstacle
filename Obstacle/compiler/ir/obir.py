@@ -2,30 +2,39 @@
 
 import json
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from compiler.diagnostics.errors import OBIRValidationError
 from compiler.parser.ast_nodes import (
     ASTNode,
-    Program,
-    FnDecl,
-    TypeDecl,
-    EngineDecl,
-    VarDecl,
     AssignStmt,
-    IfStmt,
-    ForStmt,
-    WhileStmt,
-    ReturnStmt,
-    ExprStmt,
-    LiteralExpr,
-    IdentifierExpr,
+    AttemptStmt,
     BinaryExpr,
-    UnaryExpr,
+    BreakStmt,
     CallExpr,
-    MemberExpr,
+    CastExpr,
+    ContinueStmt,
+    EngineDecl,
+    ExprStmt,
+    FnDecl,
+    ForStmt,
+    IdentifierExpr,
+    IfStmt,
     IndexExpr,
     ListExpr,
+    LiteralExpr,
+    LoopStmt,
+    MatchStmt,
+    MemberExpr,
+    Program,
+    RaiseStmt,
+    RangeExpr,
+    ReturnStmt,
     TensorExpr,
+    TryPropagateExpr,
+    TypeDecl,
+    UnaryExpr,
+    VarDecl,
+    WhileStmt,
 )
 
 OBIR_FORMAT_VERSION = "0.1.0"
@@ -45,6 +54,11 @@ OBIR_OPCODE_SPEC: Dict[str, Tuple[bool, int, Optional[int]]] = {
     "END_FN": (False, 1, 1),
     "BRANCH_FALSE": (False, 2, 2),
     "BRANCH_TRUE": (False, 2, 2),
+    "TRY_BEGIN": (False, 1, 1),
+    "TRY_END": (False, 0, 0),
+    "LOAD_ERR": (True, 0, 0),
+    "RAISE": (False, 1, 1),
+    "TRY_UNWRAP": (True, 1, 1),
     "CONST_INT": (True, 1, 1),
     "CONST_FLOAT": (True, 1, 1),
     "CONST_STR": (True, 1, 1),
@@ -56,6 +70,8 @@ OBIR_OPCODE_SPEC: Dict[str, Tuple[bool, int, Optional[int]]] = {
     "STORE": (True, 1, 1),
     "TENSOR_NEW": (True, 1, 1),
     "ITER_LEN": (True, 1, 1),
+    "RANGE": (True, 3, 3),
+    "CAST": (True, 2, 2),
     "UNARY_OP": (True, 2, 2),
     "ADD": (True, 2, 2),
     "SUB": (True, 2, 2),
@@ -186,9 +202,10 @@ class OBIRFunction:
     instructions: List[OBIRInstruction] = field(default_factory=list)
     line: int = 1
     column: int = 1
+    param_defaults: List[Optional[Dict[str, Any]]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "name": self.name,
             "params": self.params,
             "param_types": self.param_types,
@@ -197,6 +214,9 @@ class OBIRFunction:
             "line": self.line,
             "column": self.column,
         }
+        if any(d is not None for d in self.param_defaults):
+            data["param_defaults"] = self.param_defaults
+        return data
 
     @staticmethod
     def from_dict(data: dict, filename: str = "<obir>") -> "OBIRFunction":
@@ -215,6 +235,8 @@ class OBIRFunction:
                 f"Function '{data.get('name')}' must contain a non-empty instruction list",
                 filename=filename,
             )
+        raw_defaults = data.get("param_defaults", [])
+        param_defaults = list(raw_defaults) if isinstance(raw_defaults, list) else []
         return OBIRFunction(
             name=str(data["name"]),
             params=params,
@@ -223,6 +245,7 @@ class OBIRFunction:
             instructions=[OBIRInstruction.from_dict(i, filename=filename) for i in raw_insts],
             line=int(data.get("line", 1)),
             column=int(data.get("column", 1)),
+            param_defaults=param_defaults,
         )
 
 
@@ -343,6 +366,14 @@ class OBIRModule:
                         column=inst.column,
                         filename=filename,
                     )
+            elif inst.opcode == "RANGE":
+                if inst.operands[2].lower() not in ("true", "false"):
+                    raise OBIRValidationError(
+                        f"RANGE inclusive flag '{inst.operands[2]}' must be 'true' or 'false'",
+                        line=inst.line,
+                        column=inst.column,
+                        filename=filename,
+                    )
             if inst.opcode == "LABEL" and inst.dest:
                 if inst.dest in labels:
                     raise OBIRValidationError(
@@ -353,13 +384,13 @@ class OBIRModule:
                     )
                 labels.add(inst.dest)
 
-        # Second pass: verify all jump target labels exist within this stream
+        # Second pass: verify all jump & try target labels exist within this stream
         for inst in stream:
-            if inst.opcode == "JUMP":
+            if inst.opcode in ("JUMP", "TRY_BEGIN"):
                 target = inst.operands[0]
                 if target not in labels:
                     raise OBIRValidationError(
-                        f"Unresolved JUMP label '{target}' in {stream_name}",
+                        f"Unresolved {inst.opcode} label '{target}' in {stream_name}",
                         line=inst.line,
                         column=inst.column,
                         filename=filename,
@@ -375,7 +406,7 @@ class OBIRModule:
                     )
 
         last_op = stream[-1].opcode
-        if last_op not in ("HALT", "RET", "RET_VOID", "LABEL"):
+        if last_op not in ("HALT", "RET", "RET_VOID", "LABEL", "RAISE"):
             raise OBIRValidationError(
                 f"Instruction stream '{stream_name}' does not end with a valid terminator (HALT, RET, or RET_VOID)",
                 line=stream[-1].line,
@@ -447,6 +478,21 @@ class OBIRModule:
         return OBIRModule.from_dict(data, filename=filename)
 
 
+def _extract_const_default(node: Optional[ASTNode]) -> Optional[Dict[str, Any]]:
+    if node is None:
+        return None
+    if isinstance(node, LiteralExpr):
+        return {"kind": node.literal_type, "value": node.value}
+    if isinstance(node, UnaryExpr) and node.operator == "-" and isinstance(node.operand, LiteralExpr):
+        if node.operand.literal_type in ("Int", "Float64"):
+            return {"kind": node.operand.literal_type, "value": -node.operand.value}
+    if isinstance(node, ListExpr):
+        items = [_extract_const_default(e) for e in node.elements]
+        if all(i is not None for i in items):
+            return {"kind": "List", "value": [i["value"] for i in items if i is not None]}
+    return None
+
+
 class OBIRGenerator:
     """Lowers an OBSTACLE AST into a validated, executable OBIRModule."""
 
@@ -457,6 +503,8 @@ class OBIRGenerator:
         self.functions: Dict[str, OBIRFunction] = {}
         self.entry_instructions: List[OBIRInstruction] = []
         self.active_stream: List[OBIRInstruction] = self.entry_instructions
+        self._scope_depth: int = 0
+        self._loop_stack: List[Tuple[str, str, int]] = []  # (continue_label, break_label, pre_loop_depth)
 
     def _new_temp(self) -> str:
         self.temp_counter += 1
@@ -486,9 +534,19 @@ class OBIRGenerator:
         self.active_stream.append(inst)
         return inst
 
+    def _push_scope(self, name: str, line: int, column: int) -> None:
+        self._scope_depth += 1
+        self._emit("PUSH_SCOPE", operands=[name], line=line, column=column)
+
+    def _pop_scope(self, name: str, line: int, column: int) -> None:
+        self._scope_depth = max(0, self._scope_depth - 1)
+        self._emit("POP_SCOPE", operands=[name], line=line, column=column)
+
     def generate(self, program: Program) -> OBIRModule:
         mod_name = program.module_decl.name if program.module_decl else "Main"
         self.active_stream = self.entry_instructions
+        self._scope_depth = 0
+        self._loop_stack = []
         self._emit("LABEL", dest=f"entry.{mod_name}", type_tag="Module", line=1, column=1)
 
         for stmt in program.statements:
@@ -594,15 +652,20 @@ class OBIRGenerator:
                 column=node.column,
             )
         elif isinstance(node, FnDecl):
-
             fn_stream: List[OBIRInstruction] = []
             prev_stream = self.active_stream
+            prev_depth = self._scope_depth
+            prev_loops = self._loop_stack
             self.active_stream = fn_stream
+            self._scope_depth = 0
+            self._loop_stack = []
             for s in node.body:
                 self._lower_stmt(s)
             if not fn_stream or fn_stream[-1].opcode not in ("RET", "RET_VOID"):
                 self._emit("RET_VOID", type_tag="Void", line=node.line, column=node.column)
             self.active_stream = prev_stream
+            self._scope_depth = prev_depth
+            self._loop_stack = prev_loops
             self.functions[node.name] = OBIRFunction(
                 name=node.name,
                 params=[p.name for p in node.params],
@@ -611,19 +674,30 @@ class OBIRGenerator:
                 instructions=fn_stream,
                 line=node.line,
                 column=node.column,
+                param_defaults=[_extract_const_default(p.default_value) for p in node.params],
             )
         elif isinstance(node, VarDecl):
             val_reg = self._lower_expr(node.initializer)
-            var_type = node.type_annotation or "Auto"
-            mode = "MUT_ALLOC" if node.mutable else "LET_BIND"
-            self._emit(
-                mode,
-                dest=f"%{node.name}",
-                operands=[val_reg],
-                type_tag=var_type,
-                line=node.line,
-                column=node.column,
-            )
+            if node.is_reassignment:
+                self._emit(
+                    "STORE",
+                    dest=f"%{node.name}",
+                    operands=[val_reg],
+                    type_tag="Void",
+                    line=node.line,
+                    column=node.column,
+                )
+            else:
+                var_type = node.type_annotation or "Auto"
+                mode = "MUT_ALLOC" if node.mutable else "LET_BIND"
+                self._emit(
+                    mode,
+                    dest=f"%{node.name}",
+                    operands=[val_reg],
+                    type_tag=var_type,
+                    line=node.line,
+                    column=node.column,
+                )
         elif isinstance(node, AssignStmt):
             val_reg = self._lower_expr(node.value)
             if isinstance(node.target, IdentifierExpr):
@@ -666,10 +740,18 @@ class OBIRGenerator:
                     )
             elif isinstance(node.target, MemberExpr):
                 obj_reg = self._lower_expr(node.target.object_expr)
+                if node.operator == "=":
+                    final_reg = val_reg
+                else:
+                    op_map = {"+=": "ADD", "-=": "SUB", "*=": "MUL", "/=": "DIV"}
+                    cur_reg = self._new_temp()
+                    self._emit("GET_FIELD", dest=cur_reg, operands=[obj_reg, node.target.property_name], line=node.line, column=node.column)
+                    final_reg = self._new_temp()
+                    self._emit(op_map.get(node.operator, "ADD"), dest=final_reg, operands=[cur_reg, val_reg], line=node.line, column=node.column)
                 self._emit(
                     "SET_FIELD",
                     dest=obj_reg,
-                    operands=[node.target.property_name, val_reg],
+                    operands=[node.target.property_name, final_reg],
                     type_tag="Void",
                     line=node.line,
                     column=node.column,
@@ -696,17 +778,17 @@ class OBIRGenerator:
                     line=branch.line,
                     column=branch.column,
                 )
-                self._emit("PUSH_SCOPE", operands=["if"], line=branch.line, column=branch.column)
+                self._push_scope("if", branch.line, branch.column)
                 for s in branch.body:
                     self._lower_stmt(s)
-                self._emit("POP_SCOPE", operands=["if"], line=branch.line, column=branch.column)
+                self._pop_scope("if", branch.line, branch.column)
                 self._emit("JUMP", operands=[end_label], line=branch.line, column=branch.column)
                 self._emit("LABEL", dest=next_label, line=branch.line, column=branch.column)
             if node.else_body:
-                self._emit("PUSH_SCOPE", operands=["else"], line=node.line, column=node.column)
+                self._push_scope("else", node.line, node.column)
                 for s in node.else_body:
                     self._lower_stmt(s)
-                self._emit("POP_SCOPE", operands=["else"], line=node.line, column=node.column)
+                self._pop_scope("else", node.line, node.column)
             self._emit("LABEL", dest=end_label, line=node.line, column=node.column)
         elif isinstance(node, ForStmt):
             iter_reg = self._lower_expr(node.iterable)
@@ -716,6 +798,7 @@ class OBIRGenerator:
             item_reg = self._new_temp()
             step_reg = self._new_temp()
             loop_start = self._new_label("for_loop")
+            loop_continue = self._new_label("for_continue")
             loop_end = self._new_label("for_end")
 
             self._emit("CONST_INT", dest=idx_reg, operands=["0"], type_tag="Int", line=node.line, column=node.column)
@@ -723,12 +806,16 @@ class OBIRGenerator:
             self._emit("LABEL", dest=loop_start, line=node.line, column=node.column)
             self._emit("CMP_LT", dest=cond_reg, operands=[idx_reg, len_reg], type_tag="Bool", line=node.line, column=node.column)
             self._emit("BRANCH_FALSE", operands=[cond_reg, loop_end], line=node.line, column=node.column)
-            self._emit("PUSH_SCOPE", operands=["for"], line=node.line, column=node.column)
+            pre_depth = self._scope_depth
+            self._push_scope("for", node.line, node.column)
             self._emit("INDEX_GET", dest=item_reg, operands=[iter_reg, idx_reg], line=node.line, column=node.column)
-            self._emit("LET_BIND", dest=f"%{node.iterator_name}", operands=[item_reg], type_tag="Int", line=node.line, column=node.column)
+            self._emit("LET_BIND", dest=f"%{node.iterator_name}", operands=[item_reg], type_tag="Auto", line=node.line, column=node.column)
+            self._loop_stack.append((loop_continue, loop_end, pre_depth))
             for s in node.body:
                 self._lower_stmt(s)
-            self._emit("POP_SCOPE", operands=["for"], line=node.line, column=node.column)
+            self._loop_stack.pop()
+            self._pop_scope("for", node.line, node.column)
+            self._emit("LABEL", dest=loop_continue, line=node.line, column=node.column)
             self._emit("CONST_INT", dest=step_reg, operands=["1"], type_tag="Int", line=node.line, column=node.column)
             self._emit("ADD", dest=idx_reg, operands=[idx_reg, step_reg], type_tag="Int", line=node.line, column=node.column)
             self._emit("JUMP", operands=[loop_start], line=node.line, column=node.column)
@@ -739,12 +826,135 @@ class OBIRGenerator:
             self._emit("LABEL", dest=loop_start, line=node.line, column=node.column)
             cond_reg = self._lower_expr(node.condition)
             self._emit("BRANCH_FALSE", operands=[cond_reg, loop_end], line=node.line, column=node.column)
-            self._emit("PUSH_SCOPE", operands=["while"], line=node.line, column=node.column)
+            pre_depth = self._scope_depth
+            self._push_scope("while", node.line, node.column)
+            self._loop_stack.append((loop_start, loop_end, pre_depth))
             for s in node.body:
                 self._lower_stmt(s)
-            self._emit("POP_SCOPE", operands=["while"], line=node.line, column=node.column)
+            self._loop_stack.pop()
+            self._pop_scope("while", node.line, node.column)
             self._emit("JUMP", operands=[loop_start], line=node.line, column=node.column)
             self._emit("LABEL", dest=loop_end, line=node.line, column=node.column)
+        elif isinstance(node, LoopStmt):
+            loop_start = self._new_label("loop_start")
+            loop_end = self._new_label("loop_end")
+            if node.count_expr is not None:
+                count_reg = self._lower_expr(node.count_expr)
+                idx_reg = self._new_temp()
+                cond_reg = self._new_temp()
+                step_reg = self._new_temp()
+                loop_continue = self._new_label("loop_continue")
+                self._emit("CONST_INT", dest=idx_reg, operands=["0"], type_tag="Int", line=node.line, column=node.column)
+                self._emit("LABEL", dest=loop_start, line=node.line, column=node.column)
+                self._emit("CMP_LT", dest=cond_reg, operands=[idx_reg, count_reg], type_tag="Bool", line=node.line, column=node.column)
+                self._emit("BRANCH_FALSE", operands=[cond_reg, loop_end], line=node.line, column=node.column)
+                pre_depth = self._scope_depth
+                self._push_scope("loop", node.line, node.column)
+                self._loop_stack.append((loop_continue, loop_end, pre_depth))
+                for s in node.body:
+                    self._lower_stmt(s)
+                self._loop_stack.pop()
+                self._pop_scope("loop", node.line, node.column)
+                self._emit("LABEL", dest=loop_continue, line=node.line, column=node.column)
+                self._emit("CONST_INT", dest=step_reg, operands=["1"], type_tag="Int", line=node.line, column=node.column)
+                self._emit("ADD", dest=idx_reg, operands=[idx_reg, step_reg], type_tag="Int", line=node.line, column=node.column)
+                self._emit("JUMP", operands=[loop_start], line=node.line, column=node.column)
+                self._emit("LABEL", dest=loop_end, line=node.line, column=node.column)
+            else:
+                self._emit("LABEL", dest=loop_start, line=node.line, column=node.column)
+                pre_depth = self._scope_depth
+                self._push_scope("loop", node.line, node.column)
+                self._loop_stack.append((loop_start, loop_end, pre_depth))
+                for s in node.body:
+                    self._lower_stmt(s)
+                self._loop_stack.pop()
+                self._pop_scope("loop", node.line, node.column)
+                self._emit("JUMP", operands=[loop_start], line=node.line, column=node.column)
+                self._emit("LABEL", dest=loop_end, line=node.line, column=node.column)
+        elif isinstance(node, BreakStmt):
+            if self._loop_stack:
+                _, break_label, pre_depth = self._loop_stack[-1]
+                for _ in range(self._scope_depth - pre_depth):
+                    self._emit("POP_SCOPE", operands=["break"], line=node.line, column=node.column)
+                self._emit("JUMP", operands=[break_label], line=node.line, column=node.column)
+        elif isinstance(node, ContinueStmt):
+            if self._loop_stack:
+                cont_label, _, pre_depth = self._loop_stack[-1]
+                for _ in range(self._scope_depth - pre_depth):
+                    self._emit("POP_SCOPE", operands=["continue"], line=node.line, column=node.column)
+                self._emit("JUMP", operands=[cont_label], line=node.line, column=node.column)
+        elif isinstance(node, MatchStmt):
+            subject_reg = self._lower_expr(node.subject)
+            end_label = self._new_label("endmatch")
+            for idx, arm in enumerate(node.arms):
+                next_arm = self._new_label(f"match_arm_{idx + 1}")
+                if arm.pattern is not None:
+                    pat_reg = self._lower_expr(arm.pattern)
+                    cmp_reg = self._new_temp()
+                    self._emit("CMP_EQ", dest=cmp_reg, operands=[subject_reg, pat_reg], type_tag="Bool", line=arm.line, column=arm.column)
+                    self._emit("BRANCH_FALSE", operands=[cmp_reg, next_arm], line=arm.line, column=arm.column)
+                self._push_scope("match", arm.line, arm.column)
+                for s in arm.body:
+                    self._lower_stmt(s)
+                self._pop_scope("match", arm.line, arm.column)
+                self._emit("JUMP", operands=[end_label], line=arm.line, column=arm.column)
+                self._emit("LABEL", dest=next_arm, line=arm.line, column=arm.column)
+            self._emit("LABEL", dest=end_label, line=node.line, column=node.column)
+        elif isinstance(node, AttemptStmt):
+            if node.rescue_body is not None:
+                rescue_label = self._new_label("rescue")
+                after_label = self._new_label("after_attempt")
+                self._emit("TRY_BEGIN", operands=[rescue_label], line=node.line, column=node.column)
+                self._push_scope("attempt", node.line, node.column)
+                for s in node.try_body:
+                    self._lower_stmt(s)
+                self._pop_scope("attempt", node.line, node.column)
+                self._emit("TRY_END", line=node.line, column=node.column)
+                self._emit("JUMP", operands=[after_label], line=node.line, column=node.column)
+
+                self._emit("LABEL", dest=rescue_label, line=node.line, column=node.column)
+                self._push_scope("rescue", node.line, node.column)
+                if node.rescue_var:
+                    err_reg = self._new_temp()
+                    self._emit("LOAD_ERR", dest=err_reg, type_tag="Error", line=node.line, column=node.column)
+                    self._emit("LET_BIND", dest=f"%{node.rescue_var}", operands=[err_reg], type_tag="Error", line=node.line, column=node.column)
+                for s in node.rescue_body:
+                    self._lower_stmt(s)
+                self._pop_scope("rescue", node.line, node.column)
+                self._emit("LABEL", dest=after_label, line=node.line, column=node.column)
+                if node.ensure_body:
+                    self._push_scope("ensure", node.line, node.column)
+                    for s in node.ensure_body:
+                        self._lower_stmt(s)
+                    self._pop_scope("ensure", node.line, node.column)
+            elif node.ensure_body is not None:
+                rethrow_label = self._new_label("ensure_rethrow")
+                normal_label = self._new_label("ensure_normal")
+                self._emit("TRY_BEGIN", operands=[rethrow_label], line=node.line, column=node.column)
+                self._push_scope("attempt", node.line, node.column)
+                for s in node.try_body:
+                    self._lower_stmt(s)
+                self._pop_scope("attempt", node.line, node.column)
+                self._emit("TRY_END", line=node.line, column=node.column)
+                self._emit("JUMP", operands=[normal_label], line=node.line, column=node.column)
+
+                self._emit("LABEL", dest=rethrow_label, line=node.line, column=node.column)
+                err_reg = self._new_temp()
+                self._emit("LOAD_ERR", dest=err_reg, type_tag="Error", line=node.line, column=node.column)
+                self._push_scope("ensure", node.line, node.column)
+                for s in node.ensure_body:
+                    self._lower_stmt(s)
+                self._pop_scope("ensure", node.line, node.column)
+                self._emit("RAISE", operands=[err_reg], line=node.line, column=node.column)
+
+                self._emit("LABEL", dest=normal_label, line=node.line, column=node.column)
+                self._push_scope("ensure", node.line, node.column)
+                for s in node.ensure_body:
+                    self._lower_stmt(s)
+                self._pop_scope("ensure", node.line, node.column)
+        elif isinstance(node, RaiseStmt):
+            msg_reg = self._lower_expr(node.message_expr)
+            self._emit("RAISE", operands=[msg_reg], line=node.line, column=node.column)
         elif isinstance(node, ReturnStmt):
             if node.value is not None:
                 ret_reg = self._lower_expr(node.value)
@@ -796,6 +1006,46 @@ class OBIRGenerator:
                 "UNARY_OP",
                 dest=reg,
                 operands=[expr.operator, op_reg],
+                line=expr.line,
+                column=expr.column,
+            )
+            return reg
+
+        if isinstance(expr, RangeExpr):
+            start_reg = self._lower_expr(expr.start)
+            end_reg = self._lower_expr(expr.end)
+            reg = self._new_temp()
+            self._emit(
+                "RANGE",
+                dest=reg,
+                operands=[start_reg, end_reg, "true" if expr.inclusive else "false"],
+                type_tag="List[Int]",
+                line=expr.line,
+                column=expr.column,
+            )
+            return reg
+
+        if isinstance(expr, CastExpr):
+            val_reg = self._lower_expr(expr.expr)
+            reg = self._new_temp()
+            self._emit(
+                "CAST",
+                dest=reg,
+                operands=[val_reg, expr.target_type],
+                type_tag=expr.target_type,
+                line=expr.line,
+                column=expr.column,
+            )
+            return reg
+
+        if isinstance(expr, TryPropagateExpr):
+            val_reg = self._lower_expr(expr.expr)
+            reg = self._new_temp()
+            self._emit(
+                "TRY_UNWRAP",
+                dest=reg,
+                operands=[val_reg],
+                type_tag="Any",
                 line=expr.line,
                 column=expr.column,
             )

@@ -1,0 +1,16 @@
+# Lesson 5: Actions (Functions), Default Parameters, and Data Structures
+
+data Student:
+    name: Text
+    points: Int
+
+action greet(name: Text, prefix: Text = "Welcome") -> Text:
+    return prefix + ", " + name + "!"
+
+action double_points(s: Student) -> Int:
+    return s.points * 2
+
+store ada = Student(name = "Ada", points = 45)
+show(greet(ada.name))
+show(greet(ada.name, prefix = "Hello"))
+show("Doubled points: " + str(double_points(ada)))

@@ -1,5 +1,5 @@
-# OBSTACLE Standard Library — Generation 1 `io` Module
-# Structured logging and sandboxed telemetry output
+# OBSTACLE Standard Library — I/O Module (Generation 2)
+# Structured logging and safe file read/write helpers.
 
 module io
 
@@ -8,3 +8,23 @@ fn log_info(tag: String, message: String) -> Void:
 
 fn log_metric(metric_name: String, value: Float64) -> Void:
     print("[METRIC] " + metric_name + " = " + str(value))
+
+action read_file_safe(path: Text) -> Result:
+    when not io_file_exists(path):
+        return Err("File does not exist: " + path)
+    attempt:
+        store content = io_read_text(path)
+        return Ok(content)
+    rescue err:
+        return Err(err.message)
+
+action write_file_safe(path: Text, content: Text) -> Result:
+    attempt:
+        io_write_text(path, content)
+        return Ok(true)
+    rescue err:
+        return Err(err.message)
+
+action read_lines(path: Text) -> List[Text]:
+    store raw = io_read_text(path)
+    return text_split(raw, "\n")

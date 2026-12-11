@@ -1,0 +1,13 @@
+# Lesson 2: Variables, Constants, and Basic Types
+# store = immutable value, change = mutable value, seal = constant
+
+store learner = "Maya"
+seal MAX_LEVEL: Int = 100
+change score: Int = 10
+
+change score += 25
+store average = (score as Float64) / 2.0
+
+show("Learner: " + learner)
+show("Score: " + str(score) + " / " + str(MAX_LEVEL))
+show("Average: " + str(average))

@@ -1,0 +1,20 @@
+# Lesson 4: Loops, Ranges, break, and continue
+
+change total: Int = 0
+for n in 1..=5:
+    change total += n
+show("Sum 1..=5 = " + str(total))
+
+change evens: Int = 0
+for n in 1..=10:
+    when n % 2 != 0:
+        continue
+    when n > 8:
+        break
+    change evens += 1
+show("Even numbers up to 8: " + str(evens))
+
+change ticks: Int = 0
+loop 3:
+    change ticks += 1
+show("Counted loop ticks: " + str(ticks))

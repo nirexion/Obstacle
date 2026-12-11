@@ -1,0 +1,18 @@
+# OBSTACLE Standard Library — JSON Serialization Module (Generation 2)
+# Safe JSON encoding and decoding built on OBSTACLE's runtime primitives.
+
+module json
+
+action to_json(value: Any) -> Text:
+    return json_stringify(value)
+
+action parse_json_safe(raw: Text) -> Result:
+    attempt:
+        store parsed = json_parse(raw)
+        return Ok(parsed)
+    rescue err:
+        return Err("JSON parse error: " + err.message)
+
+action is_valid_json(raw: Text) -> Bool:
+    store res = parse_json_safe(raw)
+    return is_ok(res)

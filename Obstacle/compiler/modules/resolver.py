@@ -3,7 +3,7 @@ OBSTACLE Multi-File Module System & Project Compiler.
 
 Reuses the existing Lexer, Parser, SemanticAnalyzer, OBIRGenerator, and Interpreter
 to support:
-  - `import <module>` and `import "<path>.obs"` statements
+  - `import <module>`, `import std.<module>`, and `import "<path>.obs"` statements
   - Deterministic relative & search-path module resolution
   - Circular dependency detection (`A -> B -> A`) with source-mapped diagnostics
   - Missing module & duplicate symbol conflict diagnostics
@@ -23,9 +23,12 @@ from compiler.lexer.lexer import Lexer
 from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
+    AttemptStmt,
     BinaryExpr,
     CallArg,
     CallExpr,
+    CastExpr,
+    EngineDecl,
     ExprStmt,
     FnDecl,
     ForStmt,
@@ -35,13 +38,18 @@ from compiler.parser.ast_nodes import (
     ImportDecl,
     IndexExpr,
     ListExpr,
+    LoopStmt,
+    MatchArm,
+    MatchStmt,
     MemberExpr,
     ModuleDecl,
     Program,
+    RaiseStmt,
+    RangeExpr,
     ReturnStmt,
     TensorExpr,
+    TryPropagateExpr,
     TypeDecl,
-    EngineDecl,
     UnaryExpr,
     VarDecl,
     WhileStmt,
@@ -119,14 +127,13 @@ class ModuleResolver:
         self._visiting_stack: List[str] = []
         self._topological_order: List[CompiledModuleUnit] = []
 
-
     def find_module_file(
         self,
         module_spec: str,
         importing_dir: str,
         source_overrides: Optional[Dict[str, str]] = None,
     ) -> Optional[str]:
-        """Resolves a module specifier (`math_utils`, `pkg.vec`, `"lib/math.obs"`) to an absolute file path."""
+        """Resolves a module specifier (`math_utils`, `std.text`, `pkg.vec`, `"lib/math.obs"`) to an absolute file path."""
         candidates: List[Path] = []
         dirs_to_check = [importing_dir] + [d for d in self.search_paths if d != importing_dir]
 
@@ -136,13 +143,16 @@ class ModuleResolver:
             for d in dirs_to_check:
                 candidates.append((Path(d) / rel_path).resolve())
         else:
-            # Support dotted path `pkg.sub` -> `pkg/sub.obs` and `pkg.sub.obs`
-            slash_rel = clean_spec.replace(".", os.sep) + ".obs"
-            flat_rel = clean_spec + ".obs"
-            for d in dirs_to_check:
-                candidates.append((Path(d) / slash_rel).resolve())
-                if flat_rel != slash_rel:
-                    candidates.append((Path(d) / flat_rel).resolve())
+            specs = [clean_spec]
+            if clean_spec.startswith("std."):
+                specs.append(clean_spec[4:])
+            for sp in specs:
+                slash_rel = sp.replace(".", os.sep) + ".obs"
+                flat_rel = sp + ".obs"
+                for d in dirs_to_check:
+                    candidates.append((Path(d) / slash_rel).resolve())
+                    if flat_rel != slash_rel:
+                        candidates.append((Path(d) / flat_rel).resolve())
 
         for cand in candidates:
             cand_str = str(cand)
@@ -192,16 +202,17 @@ class ModuleResolver:
         for unit in self._topological_order:
             known_module_aliases.add(unit.alias)
             known_module_aliases.add(unit.module_name)
+            for stmt in unit.ast.statements:
+                if isinstance(stmt, ImportDecl) and stmt.alias:
+                    known_module_aliases.add(stmt.alias)
 
         for unit in self._topological_order:
             is_entry = unit.filepath == entry_unit.filepath
             for stmt in unit.ast.statements:
                 if isinstance(stmt, ImportDecl):
                     continue
-                # Rewrite qualified calls like `math_utils.square(5)` -> `square(5)`
                 rewritten_stmt = self._rewrite_qualified_access(stmt, known_module_aliases)
 
-                # Check for top-level declaration name collisions across modules
                 if isinstance(rewritten_stmt, (FnDecl, TypeDecl)):
                     decl_name = rewritten_stmt.name
                     if decl_name in declared_top_level_origins:
@@ -217,7 +228,7 @@ class ModuleResolver:
                     linked_statements.append(rewritten_stmt)
                 elif isinstance(rewritten_stmt, VarDecl):
                     decl_name = rewritten_stmt.name
-                    if decl_name in declared_top_level_origins:
+                    if decl_name in declared_top_level_origins and not rewritten_stmt.is_change:
                         prev_file, _ = declared_top_level_origins[decl_name]
                         if prev_file != unit.filename:
                             raise SemanticError(
@@ -226,10 +237,10 @@ class ModuleResolver:
                                 column=rewritten_stmt.column,
                                 filename=unit.filename,
                             )
-                    declared_top_level_origins[decl_name] = (unit.filename, rewritten_stmt)
+                    if not rewritten_stmt.is_change or decl_name not in declared_top_level_origins:
+                        declared_top_level_origins[decl_name] = (unit.filename, rewritten_stmt)
                     linked_statements.append(rewritten_stmt)
                 elif is_entry:
-                    # Executable top-level statements from the entry module run after all declarations
                     linked_statements.append(rewritten_stmt)
 
         linked_program = Program(
@@ -239,11 +250,8 @@ class ModuleResolver:
             statements=linked_statements,
         )
 
-        # Run full static semantic analysis across the linked program
         analyzer = SemanticAnalyzer(source=entry_unit.source, filename=entry_unit.filename)
         symbols = analyzer.analyze(linked_program)
-
-        # Lower linked program to validated OBIR
         obir_mod = OBIRGenerator().generate(linked_program)
 
         return ProjectCompilationResult(
@@ -300,7 +308,6 @@ class ModuleResolver:
         abs_path = str(Path(filepath).resolve())
         filename = os.path.basename(abs_path)
 
-        # 1. Circular dependency check!
         if abs_path in self._visiting_stack:
             cycle_start = self._visiting_stack.index(abs_path)
             cycle_files = [os.path.basename(p) for p in self._visiting_stack[cycle_start:]] + [filename]
@@ -336,14 +343,13 @@ class ModuleResolver:
         self._visiting_stack.append(abs_path)
         source_lines = source.replace("\r\n", "\n").split("\n")
 
-        # 2. Lex and parse this module
         tokens = Lexer(source, filename=filename).tokenize()
         ast = Parser(tokens, source=source, filename=filename).parse()
 
-        # 3. Recursively resolve any `import` declarations in this module first
         curr_dir = os.path.dirname(abs_path)
         dep_units: List[CompiledModuleUnit] = []
         dep_names: List[str] = []
+        dep_aliases: Set[str] = set()
 
         for stmt in ast.statements:
             if isinstance(stmt, ImportDecl):
@@ -367,10 +373,10 @@ class ModuleResolver:
                 )
                 dep_units.append(dep_unit)
                 dep_names.append(dep_unit.module_name)
+                if stmt.alias:
+                    dep_aliases.add(stmt.alias)
 
-        # 4. Run semantic analysis on this module (pre-seeded with symbols exported by its dependencies)
         analyzer = SemanticAnalyzer(source=source, filename=filename)
-        dep_aliases: Set[str] = set()
         for du in dep_units:
             dep_aliases.add(du.alias)
             dep_aliases.add(du.module_name)
@@ -396,7 +402,6 @@ class ModuleResolver:
             if s.scope_name == "global" and s.kind in ("function", "type", "variable", "world", "agent", "npc")
         ]
 
-        # Also include any transitive exported symbols so indirect imports or re-checks resolve
         for du in dep_units:
             for sym in du.exported_symbols:
                 if all(e.name != sym.name for e in exported):
@@ -438,6 +443,8 @@ class ModuleResolver:
                 params=node.params,
                 return_type=node.return_type,
                 body=[cls._rewrite_qualified_access(s, module_aliases) for s in node.body],
+                return_type_explicit=node.return_type_explicit,
+                generic_params=list(node.generic_params),
             )
         if isinstance(node, VarDecl):
             return VarDecl(
@@ -447,6 +454,9 @@ class ModuleResolver:
                 mutable=node.mutable,
                 type_annotation=node.type_annotation,
                 initializer=cls._rewrite_qualified_access(node.initializer, module_aliases),
+                is_const=node.is_const,
+                is_change=node.is_change,
+                is_reassignment=node.is_reassignment,
             )
         if isinstance(node, AssignStmt):
             return AssignStmt(
@@ -487,6 +497,51 @@ class ModuleResolver:
                 condition=cls._rewrite_qualified_access(node.condition, module_aliases),
                 body=[cls._rewrite_qualified_access(s, module_aliases) for s in node.body],
             )
+        if isinstance(node, LoopStmt):
+            return LoopStmt(
+                line=node.line,
+                column=node.column,
+                count_expr=cls._rewrite_qualified_access(node.count_expr, module_aliases) if node.count_expr else None,
+                body=[cls._rewrite_qualified_access(s, module_aliases) for s in node.body],
+            )
+        if isinstance(node, MatchStmt):
+            return MatchStmt(
+                line=node.line,
+                column=node.column,
+                subject=cls._rewrite_qualified_access(node.subject, module_aliases),
+                arms=[
+                    MatchArm(
+                        pattern=cls._rewrite_qualified_access(a.pattern, module_aliases) if a.pattern else None,
+                        body=[cls._rewrite_qualified_access(s, module_aliases) for s in a.body],
+                        line=a.line,
+                        column=a.column,
+                    )
+                    for a in node.arms
+                ],
+            )
+        if isinstance(node, AttemptStmt):
+            return AttemptStmt(
+                line=node.line,
+                column=node.column,
+                try_body=[cls._rewrite_qualified_access(s, module_aliases) for s in node.try_body],
+                rescue_var=node.rescue_var,
+                rescue_body=(
+                    [cls._rewrite_qualified_access(s, module_aliases) for s in node.rescue_body]
+                    if node.rescue_body is not None
+                    else None
+                ),
+                ensure_body=(
+                    [cls._rewrite_qualified_access(s, module_aliases) for s in node.ensure_body]
+                    if node.ensure_body is not None
+                    else None
+                ),
+            )
+        if isinstance(node, RaiseStmt):
+            return RaiseStmt(
+                line=node.line,
+                column=node.column,
+                message_expr=cls._rewrite_qualified_access(node.message_expr, module_aliases),
+            )
         if isinstance(node, ReturnStmt):
             return ReturnStmt(
                 line=node.line,
@@ -513,6 +568,27 @@ class ModuleResolver:
                 column=node.column,
                 operator=node.operator,
                 operand=cls._rewrite_qualified_access(node.operand, module_aliases),
+            )
+        if isinstance(node, RangeExpr):
+            return RangeExpr(
+                line=node.line,
+                column=node.column,
+                start=cls._rewrite_qualified_access(node.start, module_aliases),
+                end=cls._rewrite_qualified_access(node.end, module_aliases),
+                inclusive=node.inclusive,
+            )
+        if isinstance(node, CastExpr):
+            return CastExpr(
+                line=node.line,
+                column=node.column,
+                expr=cls._rewrite_qualified_access(node.expr, module_aliases),
+                target_type=node.target_type,
+            )
+        if isinstance(node, TryPropagateExpr):
+            return TryPropagateExpr(
+                line=node.line,
+                column=node.column,
+                expr=cls._rewrite_qualified_access(node.expr, module_aliases),
             )
         if isinstance(node, CallExpr):
             new_callee = cls._rewrite_qualified_access(node.callee, module_aliases)

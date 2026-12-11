@@ -1,0 +1,36 @@
+# OBSTACLE Standard Library — Text Processing Module (Generation 2)
+# Beginner-friendly string transformation, inspection, and formatting utilities.
+
+module text
+
+action is_blank(value: Text) -> Bool:
+    return len(text_trim(value)) == 0
+
+action capitalize_word(value: Text) -> Text:
+    store trimmed = text_trim(value)
+    when len(trimmed) == 0:
+        return ""
+    store first = text_upper(text_slice(trimmed, 0, 1))
+    store rest = text_lower(text_slice(trimmed, 1, len(trimmed)))
+    return first + rest
+
+action word_count(sentence: Text) -> Int:
+    store trimmed = text_trim(sentence)
+    when len(trimmed) == 0:
+        return 0
+    store parts = text_split(trimmed, " ")
+    change count: Int = 0
+    for part in parts:
+        when len(text_trim(part)) > 0:
+            change count += 1
+    return count
+
+action pad_left(value: Text, width: Int, pad_char: Text = " ") -> Text:
+    store missing = width - len(value)
+    when missing <= 0:
+        return value
+    return text_repeat(pad_char, missing) + value
+
+action slugify(title: Text) -> Text:
+    store lowered = text_lower(text_trim(title))
+    return text_replace(lowered, " ", "-")

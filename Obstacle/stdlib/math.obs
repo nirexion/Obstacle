@@ -1,11 +1,50 @@
-# OBSTACLE Standard Library — Generation 1 `math` Module
-# Provides 2D/3D vector algebra, quaternion/matrix identities, and scalar interpolation.
+# OBSTACLE Standard Library — Math Module (Generation 2)
+# Provides scalar math, numerical utilities, 2D/3D vector helpers, and constants.
 
 module math
 
 let PI: Float64 = 3.141592653589793
 let TAU: Float64 = 6.283185307179586
+let E: Float64 = 2.718281828459045
 let FIXED_DT_60HZ: Float64 = 0.016667
 
 fn vec3_manhattan(v: Vec3) -> Float64:
     return abs(v.x) + abs(v.y) + abs(v.z)
+
+action square_num(x: Float64) -> Float64:
+    return x * x
+
+action cube_num(x: Float64) -> Float64:
+    return x * x * x
+
+action factorial(n: Int) -> Int:
+    when n <= 1:
+        return 1
+    change acc: Int = 1
+    for i in 2..=n:
+        change acc *= i
+    return acc
+
+action gcd(a: Int, b: Int) -> Int:
+    change x: Int = abs(a) as Int
+    change y: Int = abs(b) as Int
+    while y != 0:
+        store rem = x % y
+        change x = y
+        change y = rem
+    return x
+
+action is_even(n: Int) -> Bool:
+    return n % 2 == 0
+
+action clamp_int(value: Int, low: Int, high: Int) -> Int:
+    when value < low:
+        return low
+    otherwise when value > high:
+        return high
+    return value
+
+action average_list(values: List[Float64]) -> Float64:
+    when len(values) == 0:
+        return 0.0
+    return sum(values) / (len(values) as Float64)

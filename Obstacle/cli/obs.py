@@ -1,10 +1,12 @@
-"""Command-line interface (`obs`) for the OBSTACLE programming language & Generation 1.1 Toolchain."""
+"""Command-line interface (`obs`) for the OBSTACLE programming language & Generation 2 Toolchain."""
 
 from __future__ import annotations
 import argparse
 import json
 import os
 from pathlib import Path
+import platform
+import shutil
 import sys
 import time
 import unittest
@@ -61,7 +63,6 @@ def compile_and_run_source(
 
         has_imports = any(isinstance(s, ImportDecl) for s in program.statements)
         if has_imports:
-            # Resolve multi-file project relative to filepath or current directory
             effective_path = filepath
             if not effective_path:
                 base_dir = (
@@ -122,10 +123,225 @@ def compile_and_run_source(
     return result
 
 
+def _run_repl() -> int:
+    """Interactive and pipe-friendly OBSTACLE REPL with persistent declarations."""
+    is_tty = sys.stdin.isatty()
+    if is_tty:
+        print(f"OBSTACLE Interactive REPL v{__version__} (Generation 2)")
+        print("Type OBSTACLE code to evaluate. Commands: :help, :vars, :clear, :quit")
+
+    persisted_blocks: List[str] = []
+    block_buffer: List[str] = []
+
+    def _eval_snippet(snippet: str) -> None:
+        nonlocal persisted_blocks
+        candidate_lines = persisted_blocks + [snippet]
+        # Execute full session so definitions & mutations persist, printing only new stdout!
+        prev_out_count = 0
+        if persisted_blocks:
+            prev_res = compile_and_run_source("\n".join(persisted_blocks), filename="<repl>", execute=True)
+            if prev_res["success"] and prev_res["execution"]:
+                prev_out_count = len(prev_res["execution"]["stdout"])
+
+        full_src = "\n".join(candidate_lines)
+        res = compile_and_run_source(full_src, filename="<repl>", execute=True)
+        if not res["success"]:
+            # If the user entered a bare expression, try wrapping it in show(...) for friendly REPL output
+            if "\n" not in snippet and not snippet.startswith(("store ", "change ", "seal ", "let ", "mut ", "fn ", "action ", "data ", "type ", "import ", "when ", "if ", "for ", "while ", "loop ", "match ", "attempt", "raise ", "return ")):
+                wrapped_src = "\n".join(persisted_blocks + [f"show({snippet})"])
+                wrapped_res = compile_and_run_source(wrapped_src, filename="<repl>", execute=True)
+                if wrapped_res["success"] and wrapped_res["execution"]:
+                    new_lines = wrapped_res["execution"]["stdout"][prev_out_count:]
+                    for out_l in new_lines:
+                        print(out_l)
+                    return
+            for d in res["diagnostics"]:
+                print(d["formatted"], file=sys.stderr)
+            return
+
+        persisted_blocks.append(snippet)
+        if res["execution"]:
+            new_lines = res["execution"]["stdout"][prev_out_count:]
+            for out_l in new_lines:
+                print(out_l)
+
+    while True:
+        try:
+            prompt = "... " if block_buffer else "obs> "
+            line = input(prompt) if is_tty else sys.stdin.readline()
+            if not is_tty and line == "":
+                break
+            line = line.rstrip("\r\n")
+        except EOFError:
+            break
+        except KeyboardInterrupt:
+            block_buffer.clear()
+            print("\n(cancelled)")
+            continue
+
+        stripped = line.strip()
+        if not block_buffer and stripped in (":quit", ":exit", ":q"):
+            break
+        if not block_buffer and stripped == ":help":
+            print("Commands:")
+            print("  :help   Show this help message")
+            print("  :vars   Show active variables in the session")
+            print("  :clear  Reset the REPL session")
+            print("  :quit   Exit the REPL")
+            continue
+        if not block_buffer and stripped == ":clear":
+            persisted_blocks.clear()
+            print("REPL session cleared.")
+            continue
+        if not block_buffer and stripped == ":vars":
+            if not persisted_blocks:
+                print("(no variables defined yet)")
+            else:
+                res = compile_and_run_source("\n".join(persisted_blocks), filename="<repl>", execute=True)
+                if res["success"] and res["execution"] and res["execution"]["globals"]:
+                    for k, v in res["execution"]["globals"].items():
+                        print(f"  {k} = {v}")
+                else:
+                    print("(no variables defined yet)")
+            continue
+
+        if block_buffer:
+            if stripped == "":
+                snippet = "\n".join(block_buffer)
+                block_buffer.clear()
+                _eval_snippet(snippet)
+            else:
+                block_buffer.append(line)
+            continue
+
+        if stripped == "":
+            continue
+
+        if stripped.endswith(":"):
+            block_buffer.append(line)
+            continue
+
+        _eval_snippet(line)
+
+    if block_buffer:
+        _eval_snippet("\n".join(block_buffer))
+    return 0
+
+
+def _scaffold_new_project(project_name: str, target_dir: Optional[str] = None) -> int:
+    """Scaffolds a ready-to-run OBSTACLE starter project with obstacle.toml, src/main.obs, and tests."""
+    clean_name = project_name.strip()
+    if not clean_name or any(ch in clean_name for ch in ("/", "\\", "..")):
+        print(f"[CliError] Invalid project name '{project_name}'. Use letters, digits, '-' or '_'.", file=sys.stderr)
+        return 1
+
+    root = Path(target_dir).resolve() / clean_name if target_dir else Path.cwd() / clean_name
+    if root.exists() and any(root.iterdir()):
+        print(f"[CliError] Target directory '{root}' already exists and is not empty.", file=sys.stderr)
+        return 1
+
+    (root / "src").mkdir(parents=True, exist_ok=True)
+    (root / "tests").mkdir(parents=True, exist_ok=True)
+
+    module_ident = clean_name.replace("-", "_")
+    manifest = (
+        f'[package]\n'
+        f'name = "{clean_name}"\n'
+        f'version = "0.1.0"\n'
+        f'edition = "gen2"\n'
+        f'entry = "src/main.obs"\n'
+    )
+    main_obs = (
+        f'# {clean_name} — OBSTACLE Starter Application\n'
+        f'module {module_ident}\n'
+        f'\n'
+        f'action greet(name: Text = "World") -> Text:\n'
+        f'    return "Hello, " + name + "!"\n'
+        f'\n'
+        f'store message = greet("OBSTACLE Developer")\n'
+        f'show(message)\n'
+        f'\n'
+        f'change total: Int = 0\n'
+        f'for n in 1..=5:\n'
+        f'    change total += n\n'
+        f'show("Sum of 1..=5 is " + str(total))\n'
+    )
+    test_obs = (
+        f'# Automated tests for {clean_name}\n'
+        f'action add(a: Int, b: Int) -> Int:\n'
+        f'    return a + b\n'
+        f'\n'
+        f'assert_eq(add(2, 3), 5)\n'
+        f'assert_true(add(10, 5) > 10)\n'
+        f'show("All project checks passed!")\n'
+    )
+    readme = (
+        f'# {clean_name}\n\n'
+        f'Created with `obs new {clean_name}`.\n\n'
+        f'## Run\n\n'
+        f'```bash\n'
+        f'obs run src/main.obs\n'
+        f'obs check src/main.obs\n'
+        f'obs run tests/test_main.obs\n'
+        f'```\n'
+    )
+
+    (root / "obstacle.toml").write_text(manifest, encoding="utf-8")
+    (root / "src" / "main.obs").write_text(main_obs, encoding="utf-8")
+    (root / "tests" / "test_main.obs").write_text(test_obs, encoding="utf-8")
+    (root / "README.md").write_text(readme, encoding="utf-8")
+
+    print(f"[NEW OK] Created OBSTACLE project '{clean_name}' at '{root}'")
+    print(f"  Next steps:")
+    print(f"    obs run {root / 'src' / 'main.obs'}")
+    print(f"    obs run {root / 'tests' / 'test_main.obs'}")
+    return 0
+
+
+def _run_doctor(as_json: bool = False) -> int:
+    """Checks the health of the OBSTACLE toolchain, stdlib, and available native backends."""
+    pkg_root = Path(__file__).resolve().parent.parent
+    stdlib_dir = pkg_root / "stdlib"
+    stdlib_files = sorted(p.name for p in stdlib_dir.glob("*.obs")) if stdlib_dir.is_dir() else []
+
+    report = {
+        "obstacle_version": __version__,
+        "edition": "Generation 2 (Universal Evolution)",
+        "platform": platform.platform(),
+        "python": sys.version.split()[0],
+        "reference_compiler": "ready",
+        "obir_vm": "ready",
+        "stdlib_path": str(stdlib_dir),
+        "stdlib_modules": stdlib_files,
+        "native_toolchains": {
+            "rustc": shutil.which("rustc") is not None,
+            "cargo": shutil.which("cargo") is not None,
+            "g++": shutil.which("g++") is not None,
+            "clang++": shutil.which("clang++") is not None,
+            "cmake": shutil.which("cmake") is not None,
+        },
+    }
+
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    print(f"OBSTACLE Toolchain Doctor (v{__version__} — {report['edition']})")
+    print(f"  Platform           : {report['platform']}")
+    print(f"  Python Runtime     : {report['python']} [OK]")
+    print(f"  Reference Compiler : Ready (Lexer -> Parser -> TypeChecker -> OBIR -> VM)")
+    print(f"  Standard Library   : {len(stdlib_files)} modules in {stdlib_dir}")
+    print("  Native Toolchains  :")
+    for tool, present in report["native_toolchains"].items():
+        status = "available" if present else "not installed in this environment"
+        print(f"    - {tool:<8}: {status}")
+    return 0
+
+
 def main(argv: Any = None) -> int:
     parser = argparse.ArgumentParser(
         prog="obs",
-        description="OBSTACLE (.obs) Programming Language Compiler, Toolchain, Formatter, Debugger & LSP CLI",
+        description="OBSTACLE (.obs) Programming Language Compiler, REPL, Toolchain, Formatter, Debugger & LSP CLI",
     )
     parser.add_argument("--version", action="store_true", help="Print OBSTACLE compiler version")
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")
@@ -154,15 +370,37 @@ def main(argv: Any = None) -> int:
     build_p.add_argument("file", help="Path to .obs file")
     build_p.add_argument("-o", "--output", help="Output .obir path (defaults to <file>.obir)")
 
-    # obs fmt
-    fmt_p = subparsers.add_parser(
-        "fmt",
-        help="Canonically format .obs source files (or verify formatting with --check)",
+    # obs repl
+    subparsers.add_parser(
+        "repl",
+        help="Start the interactive OBSTACLE read-eval-print loop (REPL)",
     )
-    fmt_p.add_argument("files", nargs="*", help="Path(s) to .obs files or directories to format")
-    fmt_p.add_argument("--check", action="store_true", help="Check if files are formatted without modifying them")
-    fmt_p.add_argument("--stdout", action="store_true", help="Print formatted output to stdout instead of writing in-place")
-    fmt_p.add_argument("--stdin", action="store_true", help="Read source code from stdin and write formatted code to stdout")
+
+    # obs new
+    new_p = subparsers.add_parser(
+        "new",
+        help="Scaffold a new OBSTACLE starter project with obstacle.toml, src/main.obs, and tests",
+    )
+    new_p.add_argument("name", help="Project name")
+    new_p.add_argument("--dir", dest="target_dir", default=None, help="Parent directory for the new project")
+
+    # obs doctor
+    doc_p = subparsers.add_parser(
+        "doctor",
+        help="Inspect OBSTACLE compiler, standard library, and native toolchain availability",
+    )
+    doc_p.add_argument("--json", action="store_true", help="Emit JSON health report")
+
+    # obs fmt / obs format
+    for fmt_alias in ("fmt", "format"):
+        fmt_p = subparsers.add_parser(
+            fmt_alias,
+            help="Canonically format .obs source files (or verify formatting with --check)",
+        )
+        fmt_p.add_argument("files", nargs="*", help="Path(s) to .obs files or directories to format")
+        fmt_p.add_argument("--check", action="store_true", help="Check if files are formatted without modifying them")
+        fmt_p.add_argument("--stdout", action="store_true", help="Print formatted output to stdout instead of writing in-place")
+        fmt_p.add_argument("--stdin", action="store_true", help="Read source code from stdin and write formatted code to stdout")
 
     # obs debug
     debug_p = subparsers.add_parser(
@@ -195,8 +433,17 @@ def main(argv: Any = None) -> int:
     args = parser.parse_args(argv)
 
     if args.version:
-        print(f"OBSTACLE Compiler (obs) v{__version__} [Generation 1.1 - Python/OBIR VM & Toolchain]")
+        print(f"OBSTACLE Compiler (obs) v{__version__} [Generation 2 - Universal Language Evolution]")
         return 0
+
+    if args.command == "repl":
+        return _run_repl()
+
+    if args.command == "new":
+        return _scaffold_new_project(args.name, target_dir=args.target_dir)
+
+    if args.command == "doctor":
+        return _run_doctor(as_json=getattr(args, "json", False))
 
     if args.command == "run":
         filepath = args.file
@@ -331,7 +578,7 @@ def main(argv: Any = None) -> int:
         )
         return 0
 
-    if args.command == "fmt":
+    if args.command in ("fmt", "format"):
         if args.stdin:
             raw_stdin = sys.stdin.read()
             try:
@@ -427,7 +674,6 @@ def main(argv: Any = None) -> int:
                 snap = dbg.execute_command(c)
                 trace_snapshots.append(snap)
         elif not sys.stdin.isatty():
-            # Non-interactive fallback: continue execution
             snap = dbg.continue_execution().to_dict()
             trace_snapshots.append(snap)
         else:

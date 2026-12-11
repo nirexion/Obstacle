@@ -305,10 +305,19 @@ class Lexer:
         ch = self._advance()
         nxt = self._peek()
 
+        # Three-character inclusive range operator '..='
+        if ch == "." and nxt == "." and self._peek(1) == "=":
+            self._advance()
+            self._advance()
+            self._emit(TokenType.DOT_DOT_EQ, "..=", None, start_line, start_col)
+            return
+
         # Two-character operators
         two_char = ch + nxt
         two_char_map = {
             "->": TokenType.ARROW,
+            "=>": TokenType.FAT_ARROW,
+            "..": TokenType.DOT_DOT,
             "==": TokenType.EQ,
             "!=": TokenType.NEQ,
             "<=": TokenType.LTE,
@@ -337,6 +346,7 @@ class Lexer:
             ":": TokenType.COLON,
             ",": TokenType.COMMA,
             ".": TokenType.DOT,
+            "?": TokenType.QUESTION,
             "(": TokenType.LPAREN,
             ")": TokenType.RPAREN,
             "[": TokenType.LBRACKET,
@@ -359,4 +369,5 @@ class Lexer:
             column=start_col,
             source_line=self._source_line(start_line),
             filename=self.filename,
+            suggestion="Remove the unsupported character or check string quotes/operators.",
         )

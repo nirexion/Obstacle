@@ -1,0 +1,33 @@
+# Lesson 6: Standard Library, Collections, JSON, and Safe Error Handling
+
+import std.core
+import std.math
+import std.text
+import std.json
+
+store title = "  hello obstacle world  "
+show("Slug: " + slugify(title))
+show("Words: " + str(word_count(title)))
+show("Factorial 5: " + str(factorial(5)))
+
+change scores = map_new()
+map_set(scores, "ada", 98)
+map_set(scores, "linus", 92)
+show("Ada score: " + str(map_get(scores, "ada")))
+show("JSON: " + to_json(scores))
+
+action compute_ratio(a: Float64, b: Float64) -> Result:
+    store ratio = safe_divide(a, b)?
+    return Ok(ratio * 100.0)
+
+store ok_res = compute_ratio(3.0, 4.0)
+store err_res = compute_ratio(3.0, 0.0)
+show("Ratio OK: " + str(expect_ok(ok_res, 0.0)))
+show("Ratio Err fallback: " + str(expect_ok(err_res, -1.0)))
+
+attempt:
+    raise "Simulated network timeout"
+rescue err:
+    show("Rescued error: " + err.message)
+ensure:
+    show("Cleanup complete")
