@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace 'com.nirexion.obstacle.ide'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId 'com.nirexion.obstacle.ide'
@@ -21,7 +21,7 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.getByName('debug')
         }
     }
 

@@ -54,10 +54,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle 9.9.4
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.7"
+          gradle-version: "9.9.4"
 
       - name: Validate release tag matches package metadata version
         run: |
@@ -120,7 +120,7 @@ jobs:
           PYTHONPATH=Obstacle python3 -m unittest discover -s Obstacle/tests -p "test_*.py" -v
           PYTHONPATH=Obstacle pytest Obstacle/tests -v
 
-      - name: Configure Android SDK 34 & build Android IDE APK
+      - name: Configure Android SDK 36 & build Android IDE APK
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           mkdir -p "${SDK_ROOT}"
@@ -136,7 +136,7 @@ jobs:
             SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           fi
           (yes || true) | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
-          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           rm -rf Obstacle/android-ide/app/src/main/assets/web
           mkdir -p Obstacle/android-ide/app/src/main/assets/web
           cp -r dist/* Obstacle/android-ide/app/src/main/assets/web/
@@ -209,15 +209,16 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           ls -lh
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/releases/obstacle-lang-0.1.0.tar.gz
-            dist/releases/obstacle_lang-0.1.0-py3-none-any.whl
-            dist/releases/obstacle-language-0.1.1.vsix
-            dist/releases/obs-native-linux-x86_64
-            dist/releases/obstacle-ide-release.apk
-            dist/releases/SHA256SUMS.txt
+      - name: Publish GitHub Release (immutable-release safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            dist/releases/obstacle-lang-0.1.0.tar.gz \
+            dist/releases/obstacle_lang-0.1.0-py3-none-any.whl \
+            dist/releases/obstacle-language-0.1.1.vsix \
+            dist/releases/obs-native-linux-x86_64 \
+            dist/releases/obstacle-ide-release.apk \
+            dist/releases/SHA256SUMS.txt \
+            --generate-notes

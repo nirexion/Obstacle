@@ -49,7 +49,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Configure Android SDK 34 & accept licenses
+      - name: Configure Android SDK 36 & accept licenses
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           mkdir -p "${SDK_ROOT}"
@@ -66,13 +66,13 @@ jobs:
           fi
           echo "Using sdkmanager: ${SDKMANAGER}"
           (yes || true) | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
-          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-          test -f "${SDK_ROOT}/platforms/android-34/android.jar"
+          "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          test -f "${SDK_ROOT}/platforms/android-36/android.jar"
 
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle 9.9.4
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "8.7"
+          gradle-version: "9.9.4"
 
       - name: Assemble Debug & Release APKs
         run: |
@@ -100,8 +100,8 @@ jobs:
                       assert req in names, f"{apk_name} missing required entry {req}"
               print(f"[PASS] Verified APK integrity: {apk_name} ({apk_path.stat().st_size} bytes)")
           PY
-          APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
-          if [ -x "${APKSIGNER}" ]; then
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "${APKSIGNER}" ] && [ -x "${APKSIGNER}" ]; then
             "${APKSIGNER}" verify --verbose dist/apk/obstacle-ide-debug.apk
             "${APKSIGNER}" verify --verbose dist/apk/obstacle-ide-release.apk
           fi
@@ -124,27 +124,23 @@ jobs:
           archive: false
           if-no-files-found: error
 
-      - name: Publish direct APK download to GitHub Release (android-latest)
+      - name: Publish direct APK download to GitHub Release (immutable-release safe)
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: android-latest
-          name: "OBSTACLE IDE Android APK (Latest)"
-          prerelease: true
-          make_latest: "false"
-          fail_on_unmatched_files: true
-          body: |
-            Direct installable Android APK builds of **OBSTACLE IDE** from commit `${{ github.sha }}`.
-            Download `obstacle-ide-release.apk` directly on Android and tap to install (no `.zip` extraction required).
-          files: |
-            dist/apk/obstacle-ide-release.apk
-            dist/apk/obstacle-ide-debug.apk
-            dist/apk/APK_SHA256SUMS.txt
-
-      - name: Write direct APK download links to Job Summary
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          TAG="android-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+          gh release create "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            dist/apk/obstacle-ide-release.apk \
+            dist/apk/obstacle-ide-debug.apk \
+            dist/apk/APK_SHA256SUMS.txt \
+            --title "OBSTACLE IDE Android APK (Build #${{ github.run_number }})" \
+            --notes "Direct installable Android APK builds of **OBSTACLE IDE** from commit \`${{ github.sha }}\`. Tap \`obstacle-ide-release.apk\` on Android to install directly (no .zip extraction required)." \
+            --prerelease \
+            --target "${{ github.sha }}"
           {
             echo "### OBSTACLE IDE Android APK (Direct Download — No ZIP)"
-            echo "- **Release APK (Direct):** https://github.com/${GITHUB_REPOSITORY}/releases/download/android-latest/obstacle-ide-release.apk"
-            echo "- **Debug APK (Direct):** https://github.com/${GITHUB_REPOSITORY}/releases/download/android-latest/obstacle-ide-debug.apk"
+            echo "- **Release APK (Direct):** https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/obstacle-ide-release.apk"
+            echo "- **Debug APK (Direct):** https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/obstacle-ide-debug.apk"
           } >> "${GITHUB_STEP_SUMMARY}"
