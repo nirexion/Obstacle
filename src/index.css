@@ -1,19 +1,39 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
   body {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #0b0f17;
-    color: #f1f5f9;
-    margin: 0;
+    background-color: #f3f3f3;
+    color: #1f2328;
     -webkit-font-smoothing: antialiased;
   }
 
-  h1, h2, h3, .font-display {
+  html.dark body {
+    background-color: #1e1e1e;
+    color: #cccccc;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
     font-family: 'Outfit', sans-serif;
   }
 
-  code, pre, textarea.font-mono, .font-mono {
+  code,
+  pre,
+  textarea.font-mono,
+  .font-mono {
     font-family: 'JetBrains Mono', monospace;
     font-variant-numeric: tabular-nums;
   }
@@ -21,4 +41,115 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle VS Code-style scrollbars */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.3);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 6px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.5);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(121, 121, 121, 0.35);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(121, 121, 121, 0.58);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* OBSTACLE Syntax Highlighting Tokens (VS Code Dark+ & Light+) */
+.obs-tok-comment {
+  color: #008000;
+  font-style: italic;
+}
+html.dark .obs-tok-comment {
+  color: #6a9955;
+}
+
+.obs-tok-keyword {
+  color: #0000ff;
+  font-weight: 500;
+}
+html.dark .obs-tok-keyword {
+  color: #c586c0;
+}
+
+.obs-tok-decl {
+  color: #af00db;
+  font-weight: 500;
+}
+html.dark .obs-tok-decl {
+  color: #569cd6;
+}
+
+.obs-tok-type {
+  color: #267f99;
+}
+html.dark .obs-tok-type {
+  color: #4ec9b0;
+}
+
+.obs-tok-string {
+  color: #a31515;
+}
+html.dark .obs-tok-string {
+  color: #ce9178;
+}
+
+.obs-tok-number {
+  color: #098658;
+}
+html.dark .obs-tok-number {
+  color: #b5cea8;
+}
+
+.obs-tok-fn {
+  color: #795e26;
+}
+html.dark .obs-tok-fn {
+  color: #dcdcaa;
+}
+
+.obs-tok-bool {
+  color: #0000ff;
+}
+html.dark .obs-tok-bool {
+  color: #569cd6;
+}
+
+.obs-tok-op {
+  color: #383a42;
+}
+html.dark .obs-tok-op {
+  color: #d4d4d4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
