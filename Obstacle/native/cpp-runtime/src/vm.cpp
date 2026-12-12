@@ -19,6 +19,14 @@ struct VMRuntimeException : public std::runtime_error {
         : std::runtime_error(msg), code(c) {}
 };
 
+struct ObstacleRaisedException : public std::runtime_error {
+    Value error_val;
+    int line;
+    int col;
+    ObstacleRaisedException(Value err, int ln, int cl)
+        : std::runtime_error(err.format()), error_val(std::move(err)), line(ln), col(cl) {}
+};
+
 std::string json_escape(const std::string& s) {
     std::ostringstream oss;
     for (unsigned char c : s) {
@@ -294,6 +302,13 @@ const std::unordered_map<std::string, OpcodeRule>& get_opcode_rules() {
         {"JUMP",         {false, 1, 1}},
         {"BRANCH_FALSE", {false, 2, 2}},
         {"BRANCH_TRUE",  {false, 2, 2}},
+        {"TRY_BEGIN",    {false, 1, 1}},
+        {"TRY_END",      {false, 0, 0}},
+        {"LOAD_ERR",     {true,  0, 0}},
+        {"RAISE",        {false, 1, 1}},
+        {"TRY_UNWRAP",   {true,  1, 1}},
+        {"RANGE",        {true,  3, 3}},
+        {"CAST",         {true,  2, 2}},
         {"CALL",         {true,  1, 512}},
         {"RET",          {false, 1, 1}},
         {"RET_VOID",     {false, 0, 0}},
@@ -401,7 +416,7 @@ bool validate_instruction_stream(const std::vector<OBIRInstruction>& stream,
                 out_error = "[OBIRError] Invalid boolean literal '" + ins.args[0] + "' in CONST_BOOL";
                 return false;
             }
-        } else if (ins.op == "JUMP") {
+        } else if (ins.op == "JUMP" || ins.op == "TRY_BEGIN") {
             target_labels.push_back({ins.args[0], ins.line});
         } else if (ins.op == "BRANCH_FALSE" || ins.op == "BRANCH_TRUE") {
             target_labels.push_back({ins.args[1], ins.line});
@@ -494,6 +509,13 @@ Value Value::make_list(std::vector<Value> items) {
     return val;
 }
 
+Value Value::make_map(std::map<std::string, Value> entries) {
+    Value val;
+    val.kind = ValueKind::Map;
+    val.map_val = std::make_shared<std::map<std::string, Value>>(std::move(entries));
+    return val;
+}
+
 Value Value::make_tensor_1d(std::vector<double> items) {
     Value val;
     val.kind = ValueKind::Tensor;
@@ -540,6 +562,7 @@ bool Value::is_truthy() const {
         case ValueKind::Float: return float_val != 0.0;
         case ValueKind::String: return !str_val.empty();
         case ValueKind::List: return list_val && !list_val->empty();
+        case ValueKind::Map: return map_val && !map_val->empty();
         case ValueKind::Tensor: return tensor_val && !tensor_val->flat.empty();
         case ValueKind::Struct: return true;
     }
@@ -568,6 +591,19 @@ std::string Value::format() const {
                 }
             }
             oss << "]";
+            return oss.str();
+        }
+        case ValueKind::Map: {
+            std::ostringstream oss;
+            oss << "{";
+            if (map_val) {
+                size_t i = 0;
+                for (const auto& [k, v] : *map_val) {
+                    if (i++ > 0) oss << ", ";
+                    oss << "\"" << k << "\": " << v.format();
+                }
+            }
+            oss << "}";
             return oss.str();
         }
         case ValueKind::Tensor: {
@@ -627,6 +663,7 @@ void VirtualMachine::reset_state(const std::string& filename) {
     stdout_text_.clear();
     execution_json_.clear();
     last_error_.clear();
+    active_error_ = Value::make_void();
     struct_layouts_.clear();
     struct_kinds_.clear();
     functions_.clear();
@@ -736,6 +773,36 @@ ObsStatusCode VirtualMachine::validate_payload(const std::string& payload,
             }
         }
 
+        auto defs_it = fn_val.obj.find("param_defaults");
+        if (defs_it != fn_val.obj.end() && defs_it->second.type == JType::Array) {
+            for (const auto& d : defs_it->second.arr) {
+                OBIRParamDefault pd;
+                if (d.type == JType::Object) {
+                    auto vit = d.obj.find("value");
+                    if (vit != d.obj.end()) {
+                        pd.has_default = true;
+                        const auto& jv = vit->second;
+                        if (jv.type == JType::Bool) pd.value = Value::make_bool(jv.b);
+                        else if (jv.type == JType::String) pd.value = Value::make_string(jv.str);
+                        else if (jv.type == JType::Number) {
+                            auto tit = d.obj.find("type");
+                            if (tit != d.obj.end() && tit->second.type == JType::String &&
+                                (tit->second.str == "Float" || tit->second.str == "Float64" || tit->second.str == "Float32")) {
+                                pd.value = Value::make_float(jv.num);
+                            } else if (std::fabs(jv.num - static_cast<double>(jv.inum)) > 1e-12) {
+                                pd.value = Value::make_float(jv.num);
+                            } else {
+                                pd.value = Value::make_int(jv.inum);
+                            }
+                        } else {
+                            pd.value = Value::make_void();
+                        }
+                    }
+                }
+                fn.param_defaults.push_back(std::move(pd));
+            }
+        }
+
         auto ret_it = fn_val.obj.find("return_type");
         if (ret_it != fn_val.obj.end() && ret_it->second.type == JType::String) {
             fn.return_type = ret_it->second.str;
@@ -832,6 +899,15 @@ ObsStatusCode VirtualMachine::execute_payload(const std::string& payload, const 
         update_checksum();
         execution_json_ = build_execution_json(ret);
         return OBS_STATUS_OK;
+    } catch (const ObstacleRaisedException& e) {
+        std::string emsg = e.error_val.format();
+        if (e.error_val.kind == ValueKind::Struct && e.error_val.struct_val) {
+            auto mit = e.error_val.struct_val->fields.find("message");
+            if (mit != e.error_val.struct_val->fields.end()) emsg = mit->second.format();
+        }
+        last_error_ = "[RuntimeError] " + filename_ + ":" + std::to_string(e.line) + ":" +
+                      std::to_string(e.col) + ": Unhandled raised error: " + emsg;
+        return OBS_STATUS_RUNTIME_ERROR;
     } catch (const VMRuntimeException& e) {
         last_error_ = e.what();
         return e.code;
@@ -864,6 +940,7 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
     }
 
     std::unordered_map<std::string, Value> regs;
+    std::vector<std::string> try_handlers;
     size_t param_index = 0;
 
     auto clean_var = [](const std::string& v) -> std::string {
@@ -886,6 +963,15 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
         throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
                                  "[RuntimeError] " + filename_ + ":" + std::to_string(ln) + ":" +
                                  std::to_string(col) + ": Undefined identifier '" + cv + "'");
+    };
+
+    auto make_error_value = [](const Value& raw) -> Value {
+        if (raw.kind == ValueKind::Struct && raw.struct_val &&
+            (raw.struct_val->type_name == "Error" || raw.struct_val->fields.count("message"))) {
+            return raw;
+        }
+        return Value::make_struct("Error", "struct", {"message"},
+                                  {{"message", Value::make_string(raw.format())}});
     };
 
     size_t ip = 0;
@@ -927,6 +1013,107 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
             if (cond.is_truthy()) {
                 ip = label_map.at(ins.args[1]);
                 continue;
+            }
+            ++ip;
+            continue;
+        }
+        if (op == "TRY_BEGIN") {
+            try_handlers.push_back(ins.args[0]);
+            ++ip;
+            continue;
+        }
+        if (op == "TRY_END") {
+            if (!try_handlers.empty()) try_handlers.pop_back();
+            ++ip;
+            continue;
+        }
+        if (op == "LOAD_ERR") {
+            regs[ins.dst] = active_error_;
+            ++ip;
+            continue;
+        }
+        if (op == "RAISE") {
+            Value err_obj = make_error_value(get_reg(ins.args[0], ins.line, ins.column));
+            if (!try_handlers.empty()) {
+                std::string target = try_handlers.back();
+                try_handlers.pop_back();
+                active_error_ = err_obj;
+                ip = label_map.at(target);
+                continue;
+            }
+            throw ObstacleRaisedException(err_obj, ins.line, ins.column);
+        }
+        if (op == "TRY_UNWRAP") {
+            Value val = get_reg(ins.args[0], ins.line, ins.column);
+            if (val.kind == ValueKind::Struct && val.struct_val) {
+                auto vit = val.struct_val->fields.find("variant");
+                if (vit != val.struct_val->fields.end()) {
+                    std::string var = vit->second.format();
+                    if (var == "Ok" || var == "Some") {
+                        auto iv = val.struct_val->fields.find("value");
+                        regs[ins.dst] = (iv != val.struct_val->fields.end()) ? iv->second : Value::make_void();
+                        ++ip;
+                        continue;
+                    }
+                    if (var == "Err" || var == "None") {
+                        if (!is_global_scope) {
+                            return val;
+                        }
+                        Value err_obj = make_error_value(val);
+                        if (!try_handlers.empty()) {
+                            std::string target = try_handlers.back();
+                            try_handlers.pop_back();
+                            active_error_ = err_obj;
+                            ip = label_map.at(target);
+                            continue;
+                        }
+                        throw ObstacleRaisedException(err_obj, ins.line, ins.column);
+                    }
+                }
+            }
+            regs[ins.dst] = val;
+            ++ip;
+            continue;
+        }
+        if (op == "RANGE") {
+            int64_t start = static_cast<int64_t>(get_reg(ins.args[0], ins.line, ins.column).as_number());
+            int64_t end = static_cast<int64_t>(get_reg(ins.args[1], ins.line, ins.column).as_number());
+            bool inclusive = (ins.args[2] == "true" || ins.args[2] == "True" || ins.args[2] == "1");
+            int64_t stop = inclusive ? (end + 1) : end;
+            std::vector<Value> items;
+            for (int64_t v = start; v < stop; ++v) items.push_back(Value::make_int(v));
+            regs[ins.dst] = Value::make_list(std::move(items));
+            ++ip;
+            continue;
+        }
+        if (op == "CAST") {
+            Value val = get_reg(ins.args[0], ins.line, ins.column);
+            const std::string& target = ins.args[1];
+            if (target == "Int" || target == "Int8" || target == "Int16" || target == "Int32" || target == "Int64" ||
+                target == "UInt8" || target == "UInt16" || target == "UInt32" || target == "UInt64") {
+                try {
+                    if (val.kind == ValueKind::String) regs[ins.dst] = Value::make_int(std::stoll(val.str_val));
+                    else regs[ins.dst] = Value::make_int(static_cast<int64_t>(val.as_number()));
+                } catch (...) {
+                    throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
+                                             "[RuntimeError] " + filename_ + ":" + std::to_string(ins.line) + ":" +
+                                             std::to_string(ins.column) + ": Cannot cast '" + val.format() + "' to " + target);
+                }
+            } else if (target == "Float" || target == "Float32" || target == "Float64") {
+                try {
+                    if (val.kind == ValueKind::String) regs[ins.dst] = Value::make_float(std::stod(val.str_val));
+                    else regs[ins.dst] = Value::make_float(val.as_number());
+                } catch (...) {
+                    throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
+                                             "[RuntimeError] " + filename_ + ":" + std::to_string(ins.line) + ":" +
+                                             std::to_string(ins.column) + ": Cannot cast '" + val.format() + "' to " + target);
+                }
+            } else if (target == "Bool") {
+                regs[ins.dst] = Value::make_bool(val.is_truthy());
+            } else if (target == "String" || target == "Text") {
+                regs[ins.dst] = Value::make_string(val.format());
+            } else {
+                regs[ins.dst] = val;
             }
             ++ip;
             continue;
@@ -1161,6 +1348,10 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
             Value seq = get_reg(ins.args[0], ins.line, ins.column);
             if (seq.kind == ValueKind::List && seq.list_val) {
                 regs[ins.dst] = Value::make_int(static_cast<int64_t>(seq.list_val->size()));
+            } else if (seq.kind == ValueKind::String) {
+                regs[ins.dst] = Value::make_int(static_cast<int64_t>(seq.str_val.size()));
+            } else if (seq.kind == ValueKind::Map && seq.map_val) {
+                regs[ins.dst] = Value::make_int(static_cast<int64_t>(seq.map_val->size()));
             } else if (seq.kind == ValueKind::Tensor && seq.tensor_val) {
                 regs[ins.dst] = Value::make_int(static_cast<int64_t>(seq.tensor_val->flat.size()));
             } else {
@@ -1178,6 +1369,22 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
                                              " out of bounds for length " + std::to_string(target.list_val->size()));
                 }
                 regs[ins.dst] = (*target.list_val)[static_cast<size_t>(idx)];
+            } else if (target.kind == ValueKind::String) {
+                if (idx < 0 || static_cast<size_t>(idx) >= target.str_val.size()) {
+                    throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
+                                             "[RuntimeError] " + filename_ + ":" + std::to_string(ins.line) + ":" +
+                                             std::to_string(ins.column) + ": String index out of range");
+                }
+                regs[ins.dst] = Value::make_string(std::string(1, target.str_val[static_cast<size_t>(idx)]));
+            } else if (target.kind == ValueKind::Map && target.map_val) {
+                std::string k = idx_v.format();
+                auto it = target.map_val->find(k);
+                if (it == target.map_val->end()) {
+                    throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
+                                             "[RuntimeError] " + filename_ + ":" + std::to_string(ins.line) + ":" +
+                                             std::to_string(ins.column) + ": Key '" + k + "' not found in Map");
+                }
+                regs[ins.dst] = it->second;
             } else if (target.kind == ValueKind::Tensor && target.tensor_val) {
                 if (idx < 0 || static_cast<size_t>(idx) >= target.tensor_val->flat.size()) {
                     throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
@@ -1202,6 +1409,8 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
                                              std::to_string(ins.column) + ": List index out of range");
                 }
                 (*target.list_val)[static_cast<size_t>(idx)] = val;
+            } else if (target.kind == ValueKind::Map && target.map_val) {
+                (*target.map_val)[idx_v.format()] = val;
             }
         } else if (op == "MEMBER_GET" || op == "GET_FIELD") {
             Value obj = get_reg(ins.args[0], ins.line, ins.column);
@@ -1386,16 +1595,38 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
                 regs[ins.dst] = Value::make_struct(type_name, decl_kind, std::move(order), std::move(fields));
             } else {
                 std::vector<Value> cargs;
+                std::map<std::string, Value> named_args;
                 for (size_t i = 1; i < ins.args.size(); ++i) {
                     const std::string& raw_a = ins.args[i];
                     size_t eq = raw_a.find('=');
                     if (eq != std::string::npos && raw_a[0] != '%') {
-                        cargs.push_back(get_reg(raw_a.substr(eq + 1), ins.line, ins.column));
+                        named_args[raw_a.substr(0, eq)] = get_reg(raw_a.substr(eq + 1), ins.line, ins.column);
                     } else {
                         cargs.push_back(get_reg(raw_a, ins.line, ins.column));
                     }
                 }
-                regs[ins.dst] = invoke_call(fn_name, cargs, ins.line, ins.column, call_depth);
+                try {
+                    regs[ins.dst] = invoke_call(fn_name, cargs, named_args, ins.line, ins.column, call_depth);
+                } catch (const ObstacleRaisedException& re) {
+                    if (!try_handlers.empty()) {
+                        std::string target = try_handlers.back();
+                        try_handlers.pop_back();
+                        active_error_ = re.error_val;
+                        ip = label_map.at(target);
+                        continue;
+                    }
+                    throw;
+                } catch (const VMRuntimeException& ve) {
+                    if (!try_handlers.empty()) {
+                        std::string target = try_handlers.back();
+                        try_handlers.pop_back();
+                        active_error_ = Value::make_struct("Error", "struct", {"message"},
+                                                           {{"message", Value::make_string(ve.what())}});
+                        ip = label_map.at(target);
+                        continue;
+                    }
+                    throw;
+                }
             }
         }
 
@@ -1407,30 +1638,58 @@ Value VirtualMachine::execute_stream(const std::vector<OBIRInstruction>& instruc
 
 Value VirtualMachine::invoke_call(const std::string& fn_name,
                                   const std::vector<Value>& args,
+                                  const std::map<std::string, Value>& named_args,
                                   int line, int col,
                                   size_t call_depth) {
-    // 1. User-defined OBIR function
+    // 1. User-defined OBIR function (with named & default parameter support)
     auto fn_it = functions_.find(fn_name);
     if (fn_it != functions_.end()) {
         std::map<std::string, Value> frame_locals;
+        std::vector<Value> resolved_args;
         const auto& fn_def = fn_it->second;
-        for (size_t i = 0; i < fn_def.params.size() && i < args.size(); ++i) {
+        for (size_t i = 0; i < fn_def.params.size(); ++i) {
             std::string pname = fn_def.params[i];
             size_t colon = pname.find(':');
             if (colon != std::string::npos) pname = pname.substr(0, colon);
-            frame_locals[pname] = args[i];
-            frame_locals["%" + pname] = args[i];
+            Value bound = Value::make_void();
+            if (i < args.size()) {
+                bound = args[i];
+            } else {
+                auto nit = named_args.find(pname);
+                if (nit != named_args.end()) {
+                    bound = nit->second;
+                } else if (i < fn_def.param_defaults.size() && fn_def.param_defaults[i].has_default) {
+                    bound = fn_def.param_defaults[i].value;
+                } else {
+                    throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,
+                                             "[RuntimeError] " + filename_ + ":" + std::to_string(line) + ":" +
+                                             std::to_string(col) + ": Missing required argument '" + pname + "' in call to '" + fn_name + "'");
+                }
+            }
+            frame_locals[pname] = bound;
+            frame_locals["%" + pname] = bound;
+            resolved_args.push_back(bound);
         }
-        return execute_stream(fn_def.instructions, frame_locals, args, false, call_depth + 1);
+        return execute_stream(fn_def.instructions, frame_locals, resolved_args, false, call_depth + 1);
     }
 
-    // 2. Custom struct or model constructor
+    // 2. Custom struct / data / model constructor (positional & named fields)
     auto st_it = struct_layouts_.find(fn_name);
     if (st_it != struct_layouts_.end()) {
         const auto& field_names = st_it->second;
         std::map<std::string, Value> field_map;
-        for (size_t i = 0; i < field_names.size() && i < args.size(); ++i) {
-            field_map[field_names[i]] = args[i];
+        for (size_t i = 0; i < field_names.size(); ++i) {
+            const auto& fname = field_names[i];
+            if (i < args.size()) {
+                field_map[fname] = args[i];
+            } else {
+                auto nit = named_args.find(fname);
+                if (nit != named_args.end()) {
+                    field_map[fname] = nit->second;
+                } else {
+                    field_map[fname] = Value::make_void();
+                }
+            }
         }
         return Value::make_struct(fn_name, struct_kinds_[fn_name], field_names, std::move(field_map));
     }
@@ -1837,6 +2096,262 @@ Value VirtualMachine::invoke_call(const std::string& fn_name,
     if (fn_name == "scene_node_count") {
         std::string sname = (args[0].kind == ValueKind::Struct) ? args[0].struct_val->fields["name"].format() : args[0].format();
         return Value::make_int(static_cast<int64_t>(scenes_[sname].nodes.size()));
+    }
+
+    // Generation 2 Result / Option helpers
+    if (fn_name == "is_ok" || fn_name == "is_err" || fn_name == "is_some" || fn_name == "is_none") {
+        std::string target_var = (fn_name == "is_ok") ? "Ok" : (fn_name == "is_err" ? "Err" : (fn_name == "is_some" ? "Some" : "None"));
+        if (!args.empty() && args[0].kind == ValueKind::Struct && args[0].struct_val) {
+            auto vit = args[0].struct_val->fields.find("variant");
+            if (vit != args[0].struct_val->fields.end() && vit->second.format() == target_var) {
+                return Value::make_bool(true);
+            }
+        }
+        return Value::make_bool(false);
+    }
+    if (fn_name == "unwrap" || fn_name == "unwrap_or") {
+        if (!args.empty() && args[0].kind == ValueKind::Struct && args[0].struct_val) {
+            auto vit = args[0].struct_val->fields.find("variant");
+            if (vit != args[0].struct_val->fields.end()) {
+                std::string var = vit->second.format();
+                if (var == "Ok" || var == "Some") {
+                    auto iv = args[0].struct_val->fields.find("value");
+                    return (iv != args[0].struct_val->fields.end()) ? iv->second : Value::make_void();
+                }
+                if (fn_name == "unwrap_or" && args.size() >= 2) return args[1];
+                throw ObstacleRaisedException(args[0], line, col);
+            }
+        }
+        return args.empty() ? Value::make_void() : args[0];
+    }
+
+    // Generation 2 Text stdlib builtins
+    if (fn_name == "text_upper" && !args.empty()) {
+        std::string s = args[0].format();
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return Value::make_string(std::move(s));
+    }
+    if (fn_name == "text_lower" && !args.empty()) {
+        std::string s = args[0].format();
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return Value::make_string(std::move(s));
+    }
+    if (fn_name == "text_trim" && !args.empty()) {
+        std::string s = args[0].format();
+        size_t a = 0;
+        while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+        size_t b = s.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+        return Value::make_string(s.substr(a, b - a));
+    }
+    if (fn_name == "text_split" && args.size() >= 2) {
+        std::string s = args[0].format();
+        std::string sep = args[1].format();
+        std::vector<Value> parts;
+        if (sep.empty()) {
+            for (char c : s) parts.push_back(Value::make_string(std::string(1, c)));
+        } else {
+            size_t start = 0;
+            while (true) {
+                size_t pos = s.find(sep, start);
+                if (pos == std::string::npos) {
+                    parts.push_back(Value::make_string(s.substr(start)));
+                    break;
+                }
+                parts.push_back(Value::make_string(s.substr(start, pos - start)));
+                start = pos + sep.size();
+            }
+        }
+        return Value::make_list(std::move(parts));
+    }
+    if ((fn_name == "text_join" || fn_name == "list_join") && args.size() >= 2) {
+        std::string sep = (fn_name == "text_join") ? args[0].format() : args[1].format();
+        const Value& lst = (fn_name == "text_join") ? args[1] : args[0];
+        std::ostringstream oss;
+        if (lst.kind == ValueKind::List && lst.list_val) {
+            for (size_t i = 0; i < lst.list_val->size(); ++i) {
+                if (i > 0) oss << sep;
+                oss << (*lst.list_val)[i].format();
+            }
+        }
+        return Value::make_string(oss.str());
+    }
+    if (fn_name == "text_contains" && args.size() >= 2) {
+        return Value::make_bool(args[0].format().find(args[1].format()) != std::string::npos);
+    }
+    if (fn_name == "text_starts_with" && args.size() >= 2) {
+        std::string s = args[0].format(), p = args[1].format();
+        return Value::make_bool(s.size() >= p.size() && s.compare(0, p.size(), p) == 0);
+    }
+    if (fn_name == "text_ends_with" && args.size() >= 2) {
+        std::string s = args[0].format(), p = args[1].format();
+        return Value::make_bool(s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0);
+    }
+    if (fn_name == "text_replace" && args.size() >= 3) {
+        std::string s = args[0].format(), from = args[1].format(), to = args[2].format();
+        if (!from.empty()) {
+            size_t pos = 0;
+            while ((pos = s.find(from, pos)) != std::string::npos) {
+                s.replace(pos, from.size(), to);
+                pos += to.size();
+            }
+        }
+        return Value::make_string(std::move(s));
+    }
+
+    // Generation 2 List & Map stdlib builtins
+    if (fn_name == "list_push" && args.size() >= 2 && args[0].kind == ValueKind::List && args[0].list_val) {
+        args[0].list_val->push_back(args[1]);
+        return args[0];
+    }
+    if (fn_name == "list_pop" && !args.empty() && args[0].kind == ValueKind::List && args[0].list_val) {
+        if (args[0].list_val->empty()) return Value::make_void();
+        Value back = args[0].list_val->back();
+        args[0].list_val->pop_back();
+        return back;
+    }
+    if (fn_name == "list_contains" && args.size() >= 2 && args[0].kind == ValueKind::List && args[0].list_val) {
+        std::string target = args[1].format();
+        for (const auto& item : *args[0].list_val) {
+            if (item.format() == target) return Value::make_bool(true);
+        }
+        return Value::make_bool(false);
+    }
+    if (fn_name == "list_reverse" && !args.empty() && args[0].kind == ValueKind::List && args[0].list_val) {
+        std::vector<Value> rev(args[0].list_val->rbegin(), args[0].list_val->rend());
+        return Value::make_list(std::move(rev));
+    }
+    if (fn_name == "map_new") {
+        return Value::make_map({});
+    }
+    if (fn_name == "map_set" && args.size() >= 3 && args[0].kind == ValueKind::Map && args[0].map_val) {
+        (*args[0].map_val)[args[1].format()] = args[2];
+        return args[0];
+    }
+    if (fn_name == "map_get" && args.size() >= 2 && args[0].kind == ValueKind::Map && args[0].map_val) {
+        auto it = args[0].map_val->find(args[1].format());
+        if (it != args[0].map_val->end()) return it->second;
+        return args.size() >= 3 ? args[2] : Value::make_void();
+    }
+    if (fn_name == "map_has" && args.size() >= 2 && args[0].kind == ValueKind::Map && args[0].map_val) {
+        return Value::make_bool(args[0].map_val->count(args[1].format()) > 0);
+    }
+    if (fn_name == "map_keys" && !args.empty() && args[0].kind == ValueKind::Map && args[0].map_val) {
+        std::vector<Value> keys;
+        for (const auto& [k, _] : *args[0].map_val) keys.push_back(Value::make_string(k));
+        return Value::make_list(std::move(keys));
+    }
+    if (fn_name == "map_len" && !args.empty() && args[0].kind == ValueKind::Map && args[0].map_val) {
+        return Value::make_int(static_cast<int64_t>(args[0].map_val->size()));
+    }
+    if (fn_name == "map_remove" && args.size() >= 2 && args[0].kind == ValueKind::Map && args[0].map_val) {
+        return Value::make_bool(args[0].map_val->erase(args[1].format()) > 0);
+    }
+
+    // Generation 2 JSON & Testing builtins
+    if (fn_name == "json_stringify" && !args.empty()) {
+        auto to_json = [&](auto&& self, const Value& v) -> std::string {
+            switch (v.kind) {
+                case ValueKind::Void: return "null";
+                case ValueKind::Bool: return v.bool_val ? "true" : "false";
+                case ValueKind::Int: return std::to_string(v.int_val);
+                case ValueKind::Float: return format_double_clean(v.float_val);
+                case ValueKind::String: return "\"" + json_escape(v.str_val) + "\"";
+                case ValueKind::List: {
+                    std::ostringstream oss;
+                    oss << "[";
+                    if (v.list_val) {
+                        for (size_t i = 0; i < v.list_val->size(); ++i) {
+                            if (i > 0) oss << ",";
+                            oss << self(self, (*v.list_val)[i]);
+                        }
+                    }
+                    oss << "]";
+                    return oss.str();
+                }
+                case ValueKind::Map: {
+                    std::ostringstream oss;
+                    oss << "{";
+                    if (v.map_val) {
+                        size_t i = 0;
+                        for (const auto& [k, mv] : *v.map_val) {
+                            if (i++ > 0) oss << ",";
+                            oss << "\"" << json_escape(k) << "\":" << self(self, mv);
+                        }
+                    }
+                    oss << "}";
+                    return oss.str();
+                }
+                case ValueKind::Struct: {
+                    std::ostringstream oss;
+                    oss << "{";
+                    if (v.struct_val) {
+                        size_t i = 0;
+                        for (const auto& [k, fv] : v.struct_val->fields) {
+                            if (i++ > 0) oss << ",";
+                            oss << "\"" << json_escape(k) << "\":" << self(self, fv);
+                        }
+                    }
+                    oss << "}";
+                    return oss.str();
+                }
+                case ValueKind::Tensor: return "\"" + json_escape(v.format()) + "\"";
+            }
+            return "null";
+        };
+        return Value::make_string(to_json(to_json, args[0]));
+    }
+    if (fn_name == "json_parse" && !args.empty()) {
+        try {
+            JParser jp(args[0].format());
+            JVal jv = jp.parse();
+            auto from_json = [&](auto&& self, const JVal& node) -> Value {
+                switch (node.type) {
+                    case JType::Null: return Value::make_void();
+                    case JType::Bool: return Value::make_bool(node.b);
+                    case JType::String: return Value::make_string(node.str);
+                    case JType::Number:
+                        if (std::fabs(node.num - static_cast<double>(node.inum)) > 1e-12)
+                            return Value::make_float(node.num);
+                        return Value::make_int(node.inum);
+                    case JType::Array: {
+                        std::vector<Value> items;
+                        for (const auto& elem : node.arr) items.push_back(self(self, elem));
+                        return Value::make_list(std::move(items));
+                    }
+                    case JType::Object: {
+                        std::map<std::string, Value> entries;
+                        for (const auto& [k, val] : node.obj) entries[k] = self(self, val);
+                        return Value::make_map(std::move(entries));
+                    }
+                }
+                return Value::make_void();
+            };
+            return from_json(from_json, jv);
+        } catch (const std::exception& e) {
+            throw ObstacleRaisedException(
+                Value::make_struct("Error", "struct", {"message"},
+                                   {{"message", Value::make_string(std::string("JSON parse error: ") + e.what())}}),
+                line, col);
+        }
+    }
+    if (fn_name == "assert_eq" && args.size() >= 2) {
+        if (args[0].format() != args[1].format()) {
+            std::string msg = "Assertion failed: expected " + args[1].format() + ", got " + args[0].format();
+            throw ObstacleRaisedException(
+                Value::make_struct("Error", "struct", {"message"}, {{"message", Value::make_string(msg)}}),
+                line, col);
+        }
+        return Value::make_bool(true);
+    }
+    if (fn_name == "assert_true" && !args.empty()) {
+        if (!args[0].is_truthy()) {
+            std::string msg = args.size() >= 2 ? args[1].format() : "Assertion failed: expected true";
+            throw ObstacleRaisedException(
+                Value::make_struct("Error", "struct", {"message"}, {{"message", Value::make_string(msg)}}),
+                line, col);
+        }
+        return Value::make_bool(true);
     }
 
     throw VMRuntimeException(OBS_STATUS_RUNTIME_ERROR,

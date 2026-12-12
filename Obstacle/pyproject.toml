@@ -46,6 +46,7 @@ packages = [
     "compiler.semantic",
     "compiler.ir",
     "compiler.formatter",
+    "compiler.linter",
     "compiler.modules",
     "runtime",
     "lsp",

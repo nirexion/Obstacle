@@ -21,20 +21,6 @@ struct OBIRInstruction {
     int column = 1;
 };
 
-struct OBIRFunction {
-    std::string name;
-    std::vector<std::string> params;
-    std::string return_type = "Void";
-    std::vector<OBIRInstruction> instructions;
-};
-
-struct OBIRModule {
-    std::string obir_version = "0.1.0";
-    std::string module_name = "Main";
-    std::vector<OBIRFunction> functions;
-    std::vector<OBIRInstruction> instructions;
-};
-
 enum class ValueKind {
     Void,
     Int,
@@ -42,6 +28,7 @@ enum class ValueKind {
     Bool,
     String,
     List,
+    Map,
     Tensor,
     Struct
 };
@@ -68,6 +55,7 @@ struct Value {
     bool bool_val = false;
     std::string str_val;
     std::shared_ptr<std::vector<Value>> list_val;
+    std::shared_ptr<std::map<std::string, Value>> map_val;
     std::shared_ptr<TensorData> tensor_val;
     std::shared_ptr<StructData> struct_val;
 
@@ -77,6 +65,7 @@ struct Value {
     static Value make_bool(bool v);
     static Value make_string(std::string s);
     static Value make_list(std::vector<Value> items);
+    static Value make_map(std::map<std::string, Value> entries = {});
     static Value make_tensor_1d(std::vector<double> items);
     static Value make_tensor_2d(int64_t rows, int64_t cols, std::vector<double> flat);
     static Value make_struct(std::string type_name, std::string kind,
@@ -86,6 +75,26 @@ struct Value {
     double as_number() const;
     bool is_truthy() const;
     std::string format() const;
+};
+
+struct OBIRParamDefault {
+    bool has_default = false;
+    Value value;
+};
+
+struct OBIRFunction {
+    std::string name;
+    std::vector<std::string> params;
+    std::vector<OBIRParamDefault> param_defaults;
+    std::string return_type = "Void";
+    std::vector<OBIRInstruction> instructions;
+};
+
+struct OBIRModule {
+    std::string obir_version = "0.1.0";
+    std::string module_name = "Main";
+    std::vector<OBIRFunction> functions;
+    std::vector<OBIRInstruction> instructions;
 };
 
 struct ECSEntity {
@@ -146,6 +155,7 @@ private:
     std::string stdout_text_;
     std::string execution_json_;
     std::string last_error_;
+    Value active_error_;
 
     // Registered custom struct/model layouts
     std::map<std::string, std::vector<std::string>> struct_layouts_;
@@ -178,6 +188,7 @@ private:
 
     Value invoke_call(const std::string& fn_name,
                       const std::vector<Value>& args,
+                      const std::map<std::string, Value>& named_args,
                       int line, int col,
                       size_t call_depth);
 };

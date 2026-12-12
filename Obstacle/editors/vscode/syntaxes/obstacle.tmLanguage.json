@@ -66,14 +66,14 @@
           }
         },
         {
-          "match": "\\b(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\b",
+          "match": "\\b(action|fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\b",
           "captures": {
             "1": { "name": "keyword.declaration.function.obstacle" },
             "2": { "name": "entity.name.function.obstacle" }
           }
         },
         {
-          "match": "\\b(type|struct|model)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "match": "\\b(data|type|struct|model|world|agent|npc|network|entity|interface|implement)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": { "name": "keyword.declaration.type.obstacle" },
             "2": { "name": "entity.name.type.obstacle" }
@@ -85,19 +85,19 @@
       "patterns": [
         {
           "name": "keyword.control.flow.obstacle",
-          "match": "\\b(if|elif|else|for|in|while|return|break|continue|match|async|await)\\b"
+          "match": "\\b(when|otherwise|if|elif|else|for|in|while|loop|return|break|continue|match|attempt|rescue|ensure|raise|async|await)\\b"
         },
         {
           "name": "storage.modifier.mutability.obstacle",
-          "match": "\\b(let|mut)\\b"
+          "match": "\\b(store|change|seal|let|mut|own|borrow|share|release)\\b"
         },
         {
           "name": "keyword.operator.logical.obstacle",
-          "match": "\\b(and|or|not)\\b"
+          "match": "\\b(and|or|not|as)\\b"
         },
         {
           "name": "keyword.other.declaration.obstacle",
-          "match": "\\b(module|import|fn|type|struct|enum|trait|tensor|grad)\\b"
+          "match": "\\b(module|import|action|fn|data|type|struct|enum|trait|interface|implement|world|agent|npc|network|entity|tensor|grad)\\b"
         }
       ]
     },
@@ -105,11 +105,11 @@
       "patterns": [
         {
           "name": "support.type.primitive.obstacle",
-          "match": "\\b(Int|Int8|Int16|Int32|Int64|Float|Float16|Float32|Float64|Bool|String|Char|Byte|Void|Any)\\b"
+          "match": "\\b(Int|Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|UInt64|Float|Float16|Float32|Float64|Bool|Text|String|Char|Byte|Unit|Void|Any|Error)\\b"
         },
         {
           "name": "support.type.collection.obstacle",
-          "match": "\\b(List|Array|Map|Set|Tuple|Optional|Result|Tensor)\\b"
+          "match": "\\b(List|Array|Map|Set|Tuple|Option|Optional|Result|Range|Tensor|Vec2|Vec3|Quat|Entity|World|Agent|NPC|Scene)\\b"
         }
       ]
     },
@@ -117,7 +117,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.obstacle",
-          "match": "\\b(print|range|len|str|int|float|abs|sum|min|max|tensor)\\b(?=\\s*\\()"
+          "match": "\\b(show|print|range|len|str|int|float|abs|sum|min|max|tensor|Ok|Err|Some|None|is_ok|is_err|unwrap|unwrap_or|assert_eq|assert_true|map_new|map_set|map_get|json_stringify|json_parse)\\b(?=\\s*\\()"
         }
       ]
     },
@@ -125,7 +125,7 @@
       "patterns": [
         {
           "name": "constant.language.boolean.obstacle",
-          "match": "\\b(true|false)\\b"
+          "match": "\\b(true|false|None)\\b"
         }
       ]
     },
@@ -145,7 +145,11 @@
       "patterns": [
         {
           "name": "keyword.operator.arrow.obstacle",
-          "match": "->"
+          "match": "(->|=>)"
+        },
+        {
+          "name": "keyword.operator.range.obstacle",
+          "match": "(\\.\\.=|\\.\\.|\\?)"
         },
         {
           "name": "keyword.operator.comparison.obstacle",

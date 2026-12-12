@@ -88,5 +88,74 @@
       "let ${1:weights}: Tensor = tensor([${2:1.0, 2.0, 3.0}])"
     ],
     "description": "Declare a first-class Tensor value"
+  },
+  "Store Immutable Binding (Gen 2)": {
+    "prefix": "store",
+    "body": [
+      "store ${1:name} = ${2:\"OBSTACLE\"}"
+    ],
+    "description": "Declare an immutable binding with store"
+  },
+  "Change Mutable Binding (Gen 2)": {
+    "prefix": "change",
+    "body": [
+      "change ${1:counter}: ${2:Int} = ${3:0}"
+    ],
+    "description": "Declare a mutable binding with change"
+  },
+  "Seal Compile-Time Constant (Gen 2)": {
+    "prefix": "seal",
+    "body": [
+      "seal ${1:MAX_LIMIT}: ${2:Int} = ${3:100}"
+    ],
+    "description": "Declare a compile-time constant with seal"
+  },
+  "Action Function (Gen 2)": {
+    "prefix": "action",
+    "body": [
+      "action ${1:greet}(${2:name}: ${3:Text} = ${4:\"World\"}) -> ${5:Text}:",
+      "    return ${6:\"Hello, \" + name}"
+    ],
+    "description": "Declare a Generation 2 action function"
+  },
+  "Data Record (Gen 2)": {
+    "prefix": "data",
+    "body": [
+      "data ${1:User}:",
+      "    ${2:name}: ${3:Text}",
+      "    ${4:level}: ${5:Int}"
+    ],
+    "description": "Declare a Generation 2 data record"
+  },
+  "When / Otherwise Conditional (Gen 2)": {
+    "prefix": "when",
+    "body": [
+      "when ${1:condition}:",
+      "    ${2:show(\"Matched\")}",
+      "otherwise:",
+      "    ${3:show(\"Fallback\")}"
+    ],
+    "description": "Generation 2 when/otherwise conditional block"
+  },
+  "Match Statement (Gen 2)": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value}:",
+      "    ${2:\"start\"} => ${3:show(\"Starting\")}",
+      "    _ => ${4:show(\"Default\")}"
+    ],
+    "description": "Generation 2 pattern matching block"
+  },
+  "Attempt / Rescue / Ensure Block (Gen 2)": {
+    "prefix": "attempt",
+    "body": [
+      "attempt:",
+      "    ${1:# risky operation}",
+      "rescue ${2:err}:",
+      "    ${3:show(\"Error: \" + err.message)}",
+      "ensure:",
+      "    ${4:# cleanup}"
+    ],
+    "description": "Generation 2 structured error handling block"
   }
 }

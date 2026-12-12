@@ -104,6 +104,84 @@ int main() {
     std::string sim_out = obs_vm_get_stdout(ctx);
     ASSERT_TRUE(sim_out.find("Vec3(") != std::string::npos, "ECS position returns Vec3 struct");
 
+    // 6. Verify Generation 2 OBIR opcodes (RANGE, CAST, TRY_BEGIN/RAISE/LOAD_ERR, TRY_UNWRAP, defaults, Map/JSON)
+    const char* gen2_obir = R"({
+        "obir_version": "0.1.0",
+        "module": "Gen2NativeTest",
+        "functions": [
+            {
+                "name": "greet",
+                "params": ["name", "prefix"],
+                "param_defaults": [null, {"type": "String", "value": "Hello"}],
+                "return_type": "Text",
+                "instructions": [
+                    {"op": "LOAD", "dst": "%r0", "args": ["prefix"], "line": 2, "column": 1},
+                    {"op": "CONST_STR", "dst": "%r1", "args": ["\" \""], "line": 2, "column": 1},
+                    {"op": "ADD", "dst": "%r2", "args": ["%r0", "%r1"], "line": 2, "column": 1},
+                    {"op": "LOAD", "dst": "%r3", "args": ["name"], "line": 2, "column": 1},
+                    {"op": "ADD", "dst": "%r4", "args": ["%r2", "%r3"], "line": 2, "column": 1},
+                    {"op": "RET", "dst": null, "args": ["%r4"], "line": 2, "column": 1}
+                ]
+            },
+            {
+                "name": "check_ok",
+                "params": ["flag"],
+                "return_type": "Result",
+                "instructions": [
+                    {"op": "LOAD", "dst": "%r0", "args": ["flag"], "line": 5, "column": 1},
+                    {"op": "BRANCH_FALSE", "dst": null, "args": ["%r0", "L_err"], "line": 5, "column": 1},
+                    {"op": "CONST_INT", "dst": "%r1", "args": ["21"], "line": 6, "column": 1},
+                    {"op": "CALL", "dst": "%r2", "args": ["Ok", "%r1"], "line": 6, "column": 1},
+                    {"op": "TRY_UNWRAP", "dst": "%r3", "args": ["%r2"], "line": 7, "column": 1},
+                    {"op": "CONST_INT", "dst": "%r4", "args": ["2"], "line": 7, "column": 1},
+                    {"op": "MUL", "dst": "%r5", "args": ["%r3", "%r4"], "line": 7, "column": 1},
+                    {"op": "CALL", "dst": "%r6", "args": ["Ok", "%r5"], "line": 7, "column": 1},
+                    {"op": "RET", "dst": null, "args": ["%r6"], "line": 7, "column": 1},
+                    {"op": "LABEL", "dst": "L_err", "args": [], "line": 8, "column": 1},
+                    {"op": "CONST_STR", "dst": "%r7", "args": ["\"bad_flag\""], "line": 9, "column": 1},
+                    {"op": "CALL", "dst": "%r8", "args": ["Err", "%r7"], "line": 9, "column": 1},
+                    {"op": "TRY_UNWRAP", "dst": "%r9", "args": ["%r8"], "line": 10, "column": 1},
+                    {"op": "RET", "dst": null, "args": ["%r9"], "line": 10, "column": 1}
+                ]
+            }
+        ],
+        "instructions": [
+            {"op": "CONST_INT", "dst": "%r0", "args": ["1"], "line": 12, "column": 1},
+            {"op": "CONST_INT", "dst": "%r1", "args": ["4"], "line": 12, "column": 1},
+            {"op": "RANGE", "dst": "%r2", "args": ["%r0", "%r1", "true"], "line": 12, "column": 1},
+            {"op": "CALL", "dst": "%r3", "args": ["sum", "%r2"], "line": 12, "column": 1},
+            {"op": "CAST", "dst": "%r4", "args": ["%r3", "Int"], "line": 12, "column": 1},
+            {"op": "CONST_STR", "dst": "%r5", "args": ["\"Ada\""], "line": 13, "column": 1},
+            {"op": "CALL", "dst": "%r6", "args": ["greet", "name=%r5"], "line": 13, "column": 1},
+            {"op": "CALL", "dst": "%r7", "args": ["text_upper", "%r6"], "line": 13, "column": 1},
+            {"op": "TRY_BEGIN", "dst": null, "args": ["L_rescue"], "line": 14, "column": 1},
+            {"op": "CONST_STR", "dst": "%r8", "args": ["\"boom_cpp\""], "line": 15, "column": 1},
+            {"op": "RAISE", "dst": null, "args": ["%r8"], "line": 15, "column": 1},
+            {"op": "TRY_END", "dst": null, "args": [], "line": 16, "column": 1},
+            {"op": "JUMP", "dst": null, "args": ["L_after"], "line": 16, "column": 1},
+            {"op": "LABEL", "dst": "L_rescue", "args": [], "line": 17, "column": 1},
+            {"op": "LOAD_ERR", "dst": "%r9", "args": [], "line": 17, "column": 1},
+            {"op": "GET_FIELD", "dst": "%r10", "args": ["%r9", "message"], "line": 17, "column": 1},
+            {"op": "LABEL", "dst": "L_after", "args": [], "line": 18, "column": 1},
+            {"op": "CONST_BOOL", "dst": "%r11", "args": ["true"], "line": 19, "column": 1},
+            {"op": "CALL", "dst": "%r12", "args": ["check_ok", "%r11"], "line": 19, "column": 1},
+            {"op": "CALL", "dst": "%r13", "args": ["unwrap", "%r12"], "line": 19, "column": 1},
+            {"op": "CALL", "dst": "%r14", "args": ["map_new"], "line": 20, "column": 1},
+            {"op": "CONST_STR", "dst": "%r15", "args": ["\"v\""], "line": 20, "column": 1},
+            {"op": "CALL", "dst": "%r16", "args": ["map_set", "%r14", "%r15", "%r13"], "line": 20, "column": 1},
+            {"op": "CALL", "dst": "%r17", "args": ["json_stringify", "%r14"], "line": 21, "column": 1},
+            {"op": "CALL", "dst": "%r18", "args": ["show", "%r4", "%r7", "%r10", "%r17"], "line": 22, "column": 1},
+            {"op": "HALT", "dst": null, "args": [], "line": 23, "column": 1}
+        ]
+    })";
+    ASSERT_TRUE(obs_vm_validate_obir(ctx, gen2_obir) == OBS_STATUS_OK,
+                "Generation 2 OBIR passes validation in C++ VM");
+    ASSERT_TRUE(obs_vm_execute_obir(ctx, gen2_obir, "gen2_native.obs") == OBS_STATUS_OK,
+                "Generation 2 OBIR executes cleanly in C++ VM");
+    std::string g2_out = obs_vm_get_stdout(ctx);
+    ASSERT_TRUE(g2_out == "10 HELLO ADA boom_cpp {\"v\":42}",
+                "Generation 2 C++ VM produces exact expected output for RANGE/CAST/defaults/RAISE/TRY_UNWRAP/Map/JSON");
+
     obs_vm_destroy(ctx);
     std::cout << "[PASS] C++20 OBIR Virtual Machine & C ABI test suite (" << tests_passed << "/" << tests_run << " assertions passed)\n";
     return 0;
