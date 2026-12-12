@@ -39,6 +39,9 @@ class DebugFrame:
     call_site_line: int = 1
     call_site_column: int = 1
     return_dest_reg: Optional[str] = None
+    return_type: Optional[str] = None
+    try_stack: List[Tuple[str, LexicalScope]] = field(default_factory=list)
+    last_error: Optional[ObstacleStructInstance] = None
 
     def __post_init__(self) -> None:
         if not self.label_table:
@@ -593,6 +596,87 @@ class OBIRDebugger:
                 frame.pc += 1
                 return
 
+            if op == "TRY_BEGIN":
+                frame.try_stack.append((inst.operands[0], frame.scope))
+                frame.pc += 1
+                return
+
+            if op == "TRY_END":
+                if frame.try_stack:
+                    frame.try_stack.pop()
+                frame.pc += 1
+                return
+
+            if op == "LOAD_ERR":
+                frame.registers[inst.dest] = frame.last_error or ObstacleStructInstance(
+                    "Error", {"message": "", "line": inst.line, "column": inst.column}
+                )
+                frame.pc += 1
+                return
+
+            if op == "RAISE":
+                raw_err = self._read_reg(frame, inst.operands[0], inst)
+                if isinstance(raw_err, ObstacleStructInstance) and raw_err.type_name == "Error":
+                    msg = str(raw_err.fields.get("message", "Runtime error"))
+                else:
+                    msg = format_obstacle_value(raw_err)
+                raise ObstacleRuntimeError(
+                    msg,
+                    line=inst.line,
+                    column=inst.column,
+                    source_line=self._get_source_line(inst.line),
+                    filename=self.filename,
+                )
+
+            if op == "TRY_UNWRAP":
+                val = self._read_reg(frame, inst.operands[0], inst)
+                if isinstance(val, ObstacleStructInstance) and val.type_name == "Result":
+                    if val.fields.get("ok"):
+                        frame.registers[inst.dest] = val.fields.get("value")
+                    else:
+                        if frame.return_type and frame.return_type.startswith("Result"):
+                            ret_dest = frame.return_dest_reg
+                            self.return_value = val
+                            self.call_stack.pop()
+                            if self.call_stack and ret_dest:
+                                self.call_stack[-1].registers[ret_dest] = val
+                            elif not self.call_stack:
+                                self.state = "terminated"
+                                self.stop_reason = "halted"
+                            return
+                        raise ObstacleRuntimeError(
+                            str(val.fields.get("error", "Result contained an Err value")),
+                            line=inst.line,
+                            column=inst.column,
+                            source_line=self._get_source_line(inst.line),
+                            filename=self.filename,
+                        )
+                elif isinstance(val, ObstacleStructInstance) and val.type_name == "Option":
+                    if val.fields.get("has_value"):
+                        frame.registers[inst.dest] = val.fields.get("value")
+                    else:
+                        if frame.return_type and frame.return_type.startswith("Option"):
+                            ret_dest = frame.return_dest_reg
+                            self.return_value = val
+                            self.call_stack.pop()
+                            if self.call_stack and ret_dest:
+                                self.call_stack[-1].registers[ret_dest] = val
+                            elif not self.call_stack:
+                                self.state = "terminated"
+                                self.stop_reason = "halted"
+                            return
+                        raise ObstacleRuntimeError(
+                            "Cannot unwrap None Option value",
+                            line=inst.line,
+                            column=inst.column,
+                            source_line=self._get_source_line(inst.line),
+                            filename=self.filename,
+                        )
+                else:
+                    frame.registers[inst.dest] = val
+                frame.pc += 1
+                return
+
             if op == "CONST_INT":
                 frame.registers[inst.dest] = int(inst.operands[0])
             elif op == "CONST_FLOAT":
@@ -619,6 +703,14 @@ class OBIRDebugger:
                 frame.scope.assign(
                     inst.dest, val, inst, self.filename, self._get_source_line(inst.line)
                 )
+            elif op == "RANGE":
+                start_v = int(self._read_reg(frame, inst.operands[0], inst))
+                end_v = int(self._read_reg(frame, inst.operands[1], inst))
+                inclusive = inst.operands[2].lower() == "true"
+                frame.registers[inst.dest] = list(range(start_v, end_v + 1 if inclusive else end_v))
+            elif op == "CAST":
+                val = self._read_reg(frame, inst.operands[0], inst)
+                frame.registers[inst.dest] = self.vm_helper._apply_cast(val, inst.operands[1], inst)
             elif op == "UNARY_OP":
                 u_op = inst.operands[0]
                 operand_val = self._read_reg(frame, inst.operands[1], inst)
@@ -682,7 +774,7 @@ class OBIRDebugger:
             elif op == "ITER_LEN":
                 seq = self._read_reg(frame, inst.operands[0], inst)
                 items = seq.data if isinstance(seq, ObstacleTensor) else seq
-                if not isinstance(items, list):
+                if not isinstance(items, (list, str)):
                     raise ObstacleRuntimeError(
                         "For-loop target is not iterable",
                         line=inst.line,
@@ -694,31 +786,46 @@ class OBIRDebugger:
             elif op == "INDEX_GET":
                 obj = self._read_reg(frame, inst.operands[0], inst)
                 idx = self._read_reg(frame, inst.operands[1], inst)
-                target_list = obj.data if isinstance(obj, ObstacleTensor) else obj
-                if isinstance(target_list, list) and isinstance(idx, int):
-                    if 0 <= idx < len(target_list):
-                        frame.registers[inst.dest] = target_list[idx]
+                if isinstance(obj, dict):
+                    key = str(idx)
+                    if key in obj:
+                        frame.registers[inst.dest] = obj[key]
                     else:
                         raise ObstacleRuntimeError(
-                            f"Index {idx} out of bounds for length {len(target_list)}",
+                            f"Key '{key}' not found in Map",
                             line=inst.line,
                             column=inst.column,
                             source_line=self._get_source_line(inst.line),
                             filename=self.filename,
                         )
                 else:
-                    raise ObstacleRuntimeError(
-                        "Invalid index operation",
-                        line=inst.line,
-                        column=inst.column,
-                        source_line=self._get_source_line(inst.line),
-                        filename=self.filename,
-                    )
+                    target_list = obj.data if isinstance(obj, ObstacleTensor) else obj
+                    if isinstance(target_list, (list, str)) and isinstance(idx, int):
+                        if 0 <= idx < len(target_list):
+                            frame.registers[inst.dest] = target_list[idx]
+                        else:
+                            raise ObstacleRuntimeError(
+                                f"Index {idx} out of bounds for length {len(target_list)}",
+                                line=inst.line,
+                                column=inst.column,
+                                source_line=self._get_source_line(inst.line),
+                                filename=self.filename,
+                            )
+                    else:
+                        raise ObstacleRuntimeError(
+                            "Invalid index operation",
+                            line=inst.line,
+                            column=inst.column,
+                            source_line=self._get_source_line(inst.line),
+                            filename=self.filename,
+                        )
             elif op == "INDEX_SET":
                 obj = self._read_reg(frame, inst.dest, inst)
                 idx = self._read_reg(frame, inst.operands[0], inst)
                 val = self._read_reg(frame, inst.operands[1], inst)
-                if isinstance(obj, list) and isinstance(idx, int):
+                if isinstance(obj, dict):
+                    obj[str(idx)] = val
+                elif isinstance(obj, list) and isinstance(idx, int):
                     if 0 <= idx < len(obj):
                         obj[idx] = val
                     else:
@@ -805,17 +912,39 @@ class OBIRDebugger:
                 # User-defined function call pushes a new DebugFrame onto call_stack!
                 if callee_name in self.module.functions:
                     fn_def = self.module.functions[callee_name]
-                    if len(arg_vals) != len(fn_def.params):
-                        raise ObstacleRuntimeError(
-                            f"Function '{callee_name}' expected {len(fn_def.params)} arguments, got {len(arg_vals)}",
-                            line=inst.line,
-                            column=inst.column,
-                            source_line=self._get_source_line(inst.line),
-                            filename=self.filename,
-                        )
+                    bound_params: Dict[str, Any] = {}
+                    pos_idx = 0
+                    for val, a_name in zip(arg_vals, arg_names):
+                        if a_name is not None:
+                            bound_params[a_name] = val
+                        else:
+                            if pos_idx >= len(fn_def.params):
+                                raise ObstacleRuntimeError(
+                                    f"Function '{callee_name}' expected at most {len(fn_def.params)} arguments, got {len(arg_vals)}",
+                                    line=inst.line,
+                                    column=inst.column,
+                                    source_line=self._get_source_line(inst.line),
+                                    filename=self.filename,
+                                )
+                            bound_params[fn_def.params[pos_idx]] = val
+                            pos_idx += 1
+
+                    for idx, p_name in enumerate(fn_def.params):
+                        if p_name not in bound_params:
+                            if idx < len(fn_def.param_defaults) and fn_def.param_defaults[idx] is not None:
+                                bound_params[p_name] = fn_def.param_defaults[idx]["value"]
+                            else:
+                                raise ObstacleRuntimeError(
+                                    f"Function '{callee_name}' missing required argument '{p_name}'",
+                                    line=inst.line,
+                                    column=inst.column,
+                                    source_line=self._get_source_line(inst.line),
+                                    filename=self.filename,
+                                )
+
                     fn_scope = LexicalScope(parent=self.global_scope)
-                    for p_name, val in zip(fn_def.params, arg_vals):
-                        fn_scope.define(f"%{p_name}", val, mutable=False)
+                    for p_name in fn_def.params:
+                        fn_scope.define(f"%{p_name}", bound_params[p_name], mutable=False)
 
                     # Advance caller's PC so when callee returns, caller moves to next instruction
                     frame.pc += 1
@@ -829,6 +958,7 @@ class OBIRDebugger:
                         call_site_line=inst.line,
                         call_site_column=inst.column,
                         return_dest_reg=inst.dest,
+                        return_type=fn_def.return_type,
                     )
                     self.call_stack.append(callee_frame)
                     return
@@ -842,7 +972,27 @@ class OBIRDebugger:
             frame.pc += 1
 
         except ObstacleRuntimeError as err:
-            # Trap runtime error without popping the faulting frame!
+            # Unwind into an active `attempt`/`rescue` handler if one exists in the call stack
+            while self.call_stack:
+                cur_f = self.call_stack[-1]
+                if cur_f.try_stack:
+                    rescue_label, saved_scope = cur_f.try_stack.pop()
+                    cur_f.scope = saved_scope
+                    cur_f.last_error = ObstacleStructInstance(
+                        "Error",
+                        {"message": err.message, "line": err.line, "column": err.column},
+                    )
+                    cur_f.pc = cur_f.label_table[rescue_label]
+                    return
+                if len(self.call_stack) == 1:
+                    break
+                # Only pop frames if an outer frame actually has a rescue handler
+                if any(f.try_stack for f in self.call_stack[:-1]):
+                    self.call_stack.pop()
+                else:
+                    break
+
+            # Trap uncaught runtime error without popping the faulting frame!
             self.trapped_error = err
             self.state = "error_paused"
             self.stop_reason = "runtime_error"

@@ -65,3 +65,11 @@
 4. **Developer CLI Upgrades**: `obs repl`, `obs new <name>`, `obs doctor`, and `obs format` alias.
 5. **Verified Beginner Learning Track** (`Obstacle/docs/BEGINNER_TUTORIAL.md` + `Obstacle/examples/tutorial/01..06*.obs`) tested end-to-end against the real compiler.
 6. **Comprehensive Conformance & Regression Suite** (`Obstacle/tests/test_universal_evolution.py`).
+
+### Selected Generation 2 — Milestone 2 Scope (Developer Tooling & Cross-Runtime Parity — Implemented & Verified)
+1. **Canonical Formatter (`obs fmt`)**: Upgraded `Obstacle/compiler/formatter/formatter.py` to format all Generation 2 AST constructs (`store`/`change`/`seal`, `action` defaults/generics, `data`, `when`/`otherwise`, `loop`, `break`/`continue`, `match`, `attempt`/`rescue`/`ensure`, `raise`, `..`/`..=`, `as`, `?`, import aliases) with idempotency and semantic-invariance verification.
+2. **Static Linter (`obs lint`)**: Created `Obstacle/compiler/linter/linter.py` and wired `obs lint <files/dirs> [--strict] [--json]` into `Obstacle/cli/obs.py` detecting real bugs (`W101` unused variables, `W102` unmutated `change`/`mut` variables, `W103` unreachable code, `W104` variable shadowing, `W105` self-comparison, `W106` constant branch conditions).
+3. **OBIR Debugger (`obs debug`)**: Upgraded `Obstacle/runtime/debugger.py` with all Generation 2 opcodes (`RANGE`, `CAST`, `TRY_BEGIN`, `TRY_END`, `LOAD_ERR`, `RAISE`, `TRY_UNWRAP`), string/map indexing, named & default parameter binding, and `attempt`/`rescue` frame unwinding.
+4. **Language Server Protocol (`Obstacle/lsp/server.py`)**: Updated completions, hover signatures, diagnostic hints/codes, and AST walkers for Generation 2 keywords, types, builtins, and control-flow blocks.
+5. **Web & Android IDE TypeScript Compiler (`src/obstacle/`)**: Upgraded `types.ts`, `lexer.ts`, `compiler.ts`, `specs.ts`, and `CodeEditor.tsx` to execute Generation 2 OBSTACLE programs and beginner tutorials natively offline in the browser and Android APK.
+

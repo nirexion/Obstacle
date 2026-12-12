@@ -25,8 +25,12 @@ from compiler.lexer.tokens import KEYWORDS, TYPE_KEYWORDS, Token, TokenType
 from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
+    AttemptStmt,
     BinaryExpr,
+    BreakStmt,
     CallExpr,
+    CastExpr,
+    ContinueStmt,
     ExprStmt,
     FieldDecl,
     FnDecl,
@@ -36,12 +40,17 @@ from compiler.parser.ast_nodes import (
     ImportDecl,
     IndexExpr,
     ListExpr,
+    LoopStmt,
+    MatchStmt,
     MemberExpr,
     ModuleDecl,
     Param,
     Program,
+    RaiseStmt,
+    RangeExpr,
     ReturnStmt,
     TensorExpr,
+    TryPropagateExpr,
     TypeDecl,
     UnaryExpr,
     VarDecl,
@@ -68,42 +77,123 @@ COMPLETION_KIND_MODULE = 9
 COMPLETION_KIND_KEYWORD = 14
 
 BUILTIN_DOCS: Dict[str, Tuple[str, str]] = {
-    "print": ("fn print(value: Any, ...) -> Void", "Formats and prints one or more values to standard output."),
-    "range": ("fn range(stop: Int) -> List[Int]", "Generates a list of integers from `0` up to `stop - 1` (or `range(start, stop, step)`)."),
-    "len": ("fn len(collection: Any) -> Int", "Returns the number of elements in a `List`, `Tensor`, or characters in a `String`."),
-    "str": ("fn str(value: Any) -> String", "Converts any OBSTACLE value into its string representation."),
-    "int": ("fn int(value: Any) -> Int", "Converts a float, boolean, or numeric string to a 64-bit `Int`."),
-    "float": ("fn float(value: Any) -> Float64", "Converts an integer, boolean, or numeric string to a 64-bit `Float64`."),
-    "abs": ("fn abs(x: Float64) -> Float64", "Returns the absolute magnitude of a number."),
-    "sum": ("fn sum(collection: Any) -> Float64", "Computes the sum of all numeric elements in a `List` or `Tensor`."),
-    "min": ("fn min(collection: Any) -> Float64", "Returns the minimum element in a `List` or `Tensor`."),
-    "max": ("fn max(collection: Any) -> Float64", "Returns the maximum element in a `List` or `Tensor`."),
+    "show": ("action show(value: Any, ...) -> Unit", "Canonical OBSTACLE output function: formats and prints one or more values to standard output."),
+    "print": ("fn print(value: Any, ...) -> Void", "Formats and prints one or more values to standard output (legacy alias for `show`)."),
+    "range": ("action range(stop: Int) -> List[Int]", "Generates a list of integers from `0` up to `stop - 1` (or `range(start, stop, step)`)."),
+    "len": ("action len(collection: Any) -> Int", "Returns the number of elements in a `List`, `Map`, `Tensor`, or characters in a `Text`/`String`."),
+    "str": ("action str(value: Any) -> Text", "Converts any OBSTACLE value into its `Text` representation."),
+    "int": ("action int(value: Any) -> Int", "Converts a float, boolean, or numeric string to a 64-bit `Int`."),
+    "float": ("action float(value: Any) -> Float64", "Converts an integer, boolean, or numeric string to a 64-bit `Float64`."),
+    "bool": ("action bool(value: Any) -> Bool", "Converts a value into a `Bool`."),
+    "typeof": ("action typeof(value: Any) -> Text", "Returns the runtime OBSTACLE type name of a value."),
+    "abs": ("action abs(x: Float64) -> Float64", "Returns the absolute magnitude of a number."),
+    "sqrt": ("action sqrt(x: Float64) -> Float64", "Returns the square root of `x`."),
+    "pow": ("action pow(base: Float64, exp: Float64) -> Float64", "Raises `base` to the power `exp`."),
+    "floor": ("action floor(x: Float64) -> Int", "Returns the largest integer less than or equal to `x`."),
+    "ceil": ("action ceil(x: Float64) -> Int", "Returns the smallest integer greater than or equal to `x`."),
+    "round": ("action round(x: Float64) -> Int", "Rounds `x` to the nearest integer."),
+    "sum": ("action sum(collection: Any) -> Float64", "Computes the sum of all numeric elements in a `List` or `Tensor`."),
+    "min": ("action min(collection: Any) -> Float64", "Returns the minimum element in a `List`, `Tensor`, or pair of numbers."),
+    "max": ("action max(collection: Any) -> Float64", "Returns the maximum element in a `List`, `Tensor`, or pair of numbers."),
     "tensor": ("tensor(elements: List[Float64]) -> Tensor", "Constructs a first-class OBSTACLE `Tensor` value from a list literal."),
+    "Ok": ("action Ok(value: T) -> Result[T, E]", "Constructs a successful `Result` value."),
+    "Err": ("action Err(error: E) -> Result[T, E]", "Constructs a failed `Result` value."),
+    "Some": ("action Some(value: T) -> Option[T]", "Constructs a present `Option` value."),
+    "None": ("action None() -> Option[T]", "Constructs an empty `Option` value."),
+    "is_ok": ("action is_ok(res: Result) -> Bool", "Returns `true` if `res` is an `Ok(...)` result."),
+    "is_err": ("action is_err(res: Result) -> Bool", "Returns `true` if `res` is an `Err(...)` result."),
+    "is_some": ("action is_some(opt: Option) -> Bool", "Returns `true` if `opt` holds a value (`Some(...)`)."),
+    "is_none": ("action is_none(opt: Option) -> Bool", "Returns `true` if `opt` is `None()`."),
+    "unwrap": ("action unwrap(val: Result | Option) -> Any", "Extracts the inner value of `Ok`/`Some` or raises an error on `Err`/`None`."),
+    "unwrap_or": ("action unwrap_or(val: Result | Option, fallback: Any) -> Any", "Extracts the inner value of `Ok`/`Some`, or returns `fallback`."),
+    "assert_eq": ("action assert_eq(actual: Any, expected: Any, message?: Text) -> Unit", "Asserts that `actual == expected`, raising an assertion error otherwise."),
+    "assert_true": ("action assert_true(cond: Bool, message?: Text) -> Unit", "Asserts that `cond` is `true`, raising an assertion error otherwise."),
+    "text_upper": ("action text_upper(s: Text) -> Text", "Returns an uppercase copy of `s`."),
+    "text_lower": ("action text_lower(s: Text) -> Text", "Returns a lowercase copy of `s`."),
+    "text_trim": ("action text_trim(s: Text) -> Text", "Strips leading and trailing whitespace from `s`."),
+    "text_split": ("action text_split(s: Text, sep: Text) -> List[Text]", "Splits `s` into a list of substrings separated by `sep`."),
+    "text_join": ("action text_join(parts: List[Text], sep: Text) -> Text", "Joins `parts` into a single `Text` separated by `sep`."),
+    "text_contains": ("action text_contains(s: Text, needle: Text) -> Bool", "Returns `true` if `needle` occurs inside `s`."),
+    "text_replace": ("action text_replace(s: Text, old: Text, new: Text) -> Text", "Replaces all occurrences of `old` with `new` in `s`."),
+    "text_starts_with": ("action text_starts_with(s: Text, prefix: Text) -> Bool", "Returns `true` if `s` starts with `prefix`."),
+    "text_ends_with": ("action text_ends_with(s: Text, suffix: Text) -> Bool", "Returns `true` if `s` ends with `suffix`."),
+    "text_slice": ("action text_slice(s: Text, start: Int, end: Int) -> Text", "Extracts a substring slice `[start, end)` from `s`."),
+    "list_push": ("action list_push(xs: List[T], item: T) -> List[T]", "Appends `item` to `xs` in place and returns `xs`."),
+    "list_pop": ("action list_pop(xs: List[T]) -> T", "Removes and returns the last element of `xs`."),
+    "list_slice": ("action list_slice(xs: List[T], start: Int, end: Int) -> List[T]", "Returns a sliced copy of `xs[start..end]`."),
+    "list_contains": ("action list_contains(xs: List[T], item: T) -> Bool", "Returns `true` if `item` is present in `xs`."),
+    "list_reverse": ("action list_reverse(xs: List[T]) -> List[T]", "Returns a reversed copy of `xs`."),
+    "list_sort": ("action list_sort(xs: List[T]) -> List[T]", "Returns a sorted copy of `xs`."),
+    "map_new": ("action map_new() -> Map[Text, Any]", "Creates a new empty key-value `Map`."),
+    "map_set": ("action map_set(m: Map, key: Text, value: Any) -> Map", "Sets `key` to `value` in `m` and returns `m`."),
+    "map_get": ("action map_get(m: Map, key: Text, default?: Any) -> Any", "Looks up `key` in `m`, returning `default` (or `None()`) if missing."),
+    "map_has": ("action map_has(m: Map, key: Text) -> Bool", "Returns `true` if `key` exists in `m`."),
+    "map_remove": ("action map_remove(m: Map, key: Text) -> Bool", "Removes `key` from `m` and returns whether it existed."),
+    "map_keys": ("action map_keys(m: Map) -> List[Text]", "Returns all keys stored in `m`."),
+    "map_values": ("action map_values(m: Map) -> List[Any]", "Returns all values stored in `m`."),
+    "json_stringify": ("action json_stringify(value: Any) -> Text", "Serializes an OBSTACLE value (list, map, record, primitive) to JSON `Text`."),
+    "json_parse": ("action json_parse(text: Text) -> Result[Any, Text]", "Parses JSON `Text`, returning `Ok(value)` or `Err(message)`."),
+    "io_read_text": ("action io_read_text(path: Text) -> Result[Text, Text]", "Reads a UTF-8 file from disk and returns `Ok(content)` or `Err(message)`."),
+    "io_write_text": ("action io_write_text(path: Text, content: Text) -> Result[Bool, Text]", "Writes UTF-8 `Text` to a file and returns `Ok(true)` or `Err(message)`."),
+    "io_exists": ("action io_exists(path: Text) -> Bool", "Returns `true` if a file or directory exists at `path`."),
 }
 
 TYPE_DOCS: Dict[str, str] = {
     "Int": "64-bit signed integer primitive type.",
+    "Int8": "8-bit signed integer type.",
+    "Int16": "16-bit signed integer type.",
+    "Int32": "32-bit signed integer type.",
+    "Int64": "64-bit signed integer type.",
+    "UInt8": "8-bit unsigned integer type.",
+    "UInt16": "16-bit unsigned integer type.",
+    "UInt32": "32-bit unsigned integer type.",
+    "UInt64": "64-bit unsigned integer type.",
     "Float": "64-bit IEEE-754 floating-point type (alias for `Float64`).",
-    "Float64": "64-bit IEEE-754 floating-point primitive type.",
+    "Float16": "16-bit half-precision floating-point type.",
+    "Float32": "32-bit single-precision IEEE-754 floating-point type.",
+    "Float64": "64-bit double-precision IEEE-754 floating-point type.",
     "Bool": "Logical boolean primitive type (`true` or `false`).",
-    "String": "Immutable UTF-8 string primitive type.",
-    "Void": "Unit return type for functions that do not return a value.",
+    "Text": "Canonical OBSTACLE immutable UTF-8 text string type.",
+    "String": "Immutable UTF-8 string primitive type (alias for `Text`).",
+    "Unit": "Canonical OBSTACLE empty/unit return type for actions that return no value.",
+    "Void": "Empty return type (v0.1 alias for `Unit`).",
     "List": "Homogeneous dynamic list type `List[T]`.",
+    "Map": "Key-value associative map type `Map[K, V]`.",
+    "Option": "Optional value wrapper `Option[T]` (`Some(value)` or `None()`).",
+    "Result": "Recoverable error wrapper `Result[T, E]` (`Ok(value)` or `Err(error)`).",
+    "Range": "Integer sequence produced by `start..end` (exclusive) or `start..=end` (inclusive).",
+    "Error": "Structured runtime error value caught by `rescue err:`.",
     "Tensor": "First-class multi-dimensional numerical array supporting element-wise arithmetic and `@` dot/matrix product.",
 }
 
 KEYWORD_DOCS: Dict[str, str] = {
     "module": "Declares the top-level OBSTACLE module identifier (`module Name`).",
-    "import": "Imports declarations from another `.obs` module file (`import math_utils`).",
-    "fn": "Declares a statically typed function (`fn name(param: Type) -> ReturnType:`).",
-    "let": "Declares an immutable variable binding (`let name: Type = expr`).",
-    "mut": "Declares a mutable variable binding (`mut name: Type = expr`).",
+    "import": "Imports declarations from another `.obs` module file (`import math_utils` or `import std.text as text`).",
+    "action": "Canonical OBSTACLE function declaration (`action name(param: Type = default) -> ReturnType:`).",
+    "store": "Declares an immutable variable binding (`store name: Type = expr` or `store name = expr`).",
+    "change": "Declares or mutates a mutable variable (`change count = 0`, `change count = count + 1`).",
+    "seal": "Declares a compile-time constant (`seal MAX_LEVEL = 99`).",
+    "data": "Canonical OBSTACLE composite record/data type declaration (`data Player:`).",
+    "when": "Canonical OBSTACLE conditional branch (`when condition:`).",
+    "otherwise": "Canonical OBSTACLE fallback branch (`otherwise when cond:` or `otherwise:`).",
+    "loop": "Repeats a block either infinitely (`loop:`) or a fixed count (`loop 5:`). Exit with `break`.",
+    "break": "Exits the innermost enclosing `for`, `while`, or `loop` immediately.",
+    "continue": "Skips the rest of the current loop iteration and advances to the next one.",
+    "match": "Pattern-matching branch statement (`match value:` with `pattern =>` or `pattern:` arms and `_` wildcard).",
+    "attempt": "Begins a guarded block whose runtime errors can be caught by `rescue` and cleaned up in `ensure`.",
+    "rescue": "Catches runtime errors raised inside the preceding `attempt:` block (`rescue err:`).",
+    "ensure": "Cleanup block that always runs after `attempt:` / `rescue:`, whether an error occurred or not.",
+    "raise": "Raises a recoverable runtime error (`raise \"message\"`) caught by enclosing `attempt`/`rescue`.",
+    "as": "Explicit type conversion operator (`value as Float64`, `score as Text`).",
+    "fn": "Declares a statically typed function (`fn name(param: Type) -> ReturnType:`) — v0.1 syntax.",
+    "let": "Declares an immutable variable binding (`let name: Type = expr`) — v0.1 syntax.",
+    "mut": "Declares a mutable variable binding (`mut name: Type = expr`) — v0.1 syntax.",
     "type": "Declares a composite record type with named typed fields.",
     "struct": "Declares a composite structure type with named typed fields.",
     "if": "Conditional execution branch (`if condition:`).",
     "elif": "Else-if conditional branch (`elif condition:`).",
     "else": "Fallback conditional branch (`else:`).",
-    "for": "Loop over a `List[T]`, `Tensor`, or `range(...)` sequence (`for i in range(10):`).",
+    "for": "Loop over a `List[T]`, `Range`, `Text`, `Tensor`, or `range(...)` sequence (`for i in 1..=5:`).",
     "while": "Condition-controlled loop (`while condition:`).",
     "return": "Exits the enclosing function and returns a value matching its declared return type.",
 }
@@ -516,12 +606,16 @@ class ObstacleLanguageServer:
                     break
             span_len = max(1, len(ident_chars))
 
+        msg = err.message
+        if getattr(err, "suggestion", None):
+            msg = f"{msg}\nHint: {err.suggestion}"
+
         return {
             "range": make_lsp_range(err.line, err.column, span_len),
             "severity": 1,  # DiagnosticSeverity.Error
             "code": err.stage,
             "source": "obstacle-lsp",
-            "message": err.message,
+            "message": msg,
         }
 
     def _publish_diagnostics(self, uri: str, version: int, diagnostics: List[dict]) -> None:
@@ -614,7 +708,11 @@ class ObstacleLanguageServer:
         # Case 2: Type annotation completion after `:` or `->`
         is_type_context = False
         before_word = stripped_prefix.rstrip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_ ")
-        if before_word.endswith("->") or (before_word.endswith(":") and not stripped_prefix.lstrip().startswith(("if ", "elif ", "else", "for ", "while ", "fn ", "type ", "struct "))):
+        block_headers = (
+            "if ", "elif ", "else", "when ", "otherwise", "for ", "while ", "loop",
+            "match ", "attempt", "rescue", "ensure", "fn ", "action ", "type ", "struct ", "data ",
+        )
+        if before_word.endswith("->") or (before_word.endswith(":") and not stripped_prefix.lstrip().startswith(block_headers)):
             is_type_context = True
 
         items: List[dict] = []
@@ -759,16 +857,32 @@ class ObstacleLanguageServer:
         active_symbols = doc.symbols if doc.symbols else doc.last_valid_symbols
         active_ast = doc.ast if doc.ast else doc.last_valid_ast
 
+        source_lines = doc.source.replace("\r\n", "\n").split("\n")
+
+        def line_keyword(line_num: int, fallback: str) -> str:
+            if 1 <= line_num <= len(source_lines):
+                stripped = source_lines[line_num - 1].lstrip()
+                first = stripped.split(" ", 1)[0].split("(", 1)[0].rstrip(":")
+                if first in ("action", "fn", "data", "type", "struct", "store", "change", "seal", "let", "mut"):
+                    return first
+            return fallback
+
         # Check if hovering a function declaration or call in AST for full param names
         if active_ast:
             for stmt in active_ast.statements:
                 if isinstance(stmt, FnDecl) and stmt.name == word:
-                    params_sig = ", ".join(f"{p.name}: {p.type_annotation}" for p in stmt.params)
-                    md = f"```obstacle\nfn {stmt.name}({params_sig}) -> {stmt.return_type}\n```\nUser-defined function in `{doc.filename}` (line {stmt.line})."
+                    params_sig = ", ".join(
+                        f"{p.name}: {p.type_annotation or 'Any'}" + (" = ..." if getattr(p, "default_value", None) is not None else "")
+                        for p in stmt.params
+                    )
+                    kw = line_keyword(stmt.line, "fn")
+                    ret = stmt.return_type or "Unit"
+                    md = f"```obstacle\n{kw} {stmt.name}({params_sig}) -> {ret}\n```\nUser-defined function in `{doc.filename}` (line {stmt.line})."
                     return {"contents": {"kind": "markdown", "value": md}, "range": hover_range}
                 if isinstance(stmt, TypeDecl) and stmt.name == word:
                     fields_block = "\n".join(f"    {f.name}: {f.type_annotation}" for f in stmt.fields)
-                    md = f"```obstacle\ntype {stmt.name}:\n{fields_block}\n```\nCustom composite type in `{doc.filename}` (line {stmt.line})."
+                    kw = line_keyword(stmt.line, "type")
+                    md = f"```obstacle\n{kw} {stmt.name}:\n{fields_block}\n```\nCustom composite type in `{doc.filename}` (line {stmt.line})."
                     return {"contents": {"kind": "markdown", "value": md}, "range": hover_range}
 
         # Check user symbols (variables, parameters, imported functions/types, fields)
@@ -776,15 +890,19 @@ class ObstacleLanguageServer:
         if sym is not None:
             if sym.kind == "function":
                 params_str = ", ".join(sym.param_types)
-                md = f"```obstacle\nfn {sym.name}({params_str}) -> {sym.type_name}\n```\nFunction symbol in scope `{sym.scope_name}` (line {sym.line})."
+                kw = line_keyword(sym.line, "fn")
+                md = f"```obstacle\n{kw} {sym.name}({params_str}) -> {sym.type_name}\n```\nFunction symbol in scope `{sym.scope_name}` (line {sym.line})."
             elif sym.kind == "type":
                 fields_block = "\n".join(f"    {k}: {v}" for k, v in sym.fields.items())
-                md = f"```obstacle\ntype {sym.name}:\n{fields_block}\n```\nType definition (line {sym.line})."
+                kw = line_keyword(sym.line, "type")
+                md = f"```obstacle\n{kw} {sym.name}:\n{fields_block}\n```\nType definition (line {sym.line})."
             elif sym.kind == "parameter":
                 md = f"```obstacle\n(parameter) {sym.name}: {sym.type_name}\n```\nParameter in `{sym.scope_name}` (line {sym.line})."
             else:
-                kw = "mut" if sym.mutable else "let"
-                md = f"```obstacle\n{kw} {sym.name}: {sym.type_name}\n```\n{'Mutable' if sym.mutable else 'Immutable'} binding in `{sym.scope_name}` (line {sym.line})."
+                default_kw = "seal" if getattr(sym, "is_const", False) else ("mut" if sym.mutable else "let")
+                kw = line_keyword(sym.line, default_kw)
+                kind_label = "Constant" if (kw == "seal" or getattr(sym, "is_const", False)) else ("Mutable" if sym.mutable else "Immutable")
+                md = f"```obstacle\n{kw} {sym.name}: {sym.type_name}\n```\n{kind_label} binding in `{sym.scope_name}` (line {sym.line})."
             return {"contents": {"kind": "markdown", "value": md}, "range": hover_range}
 
         # Check struct field hover
@@ -962,10 +1080,31 @@ class ObstacleLanguageServer:
                     sub = self._search_block_for_var_def(stmt.else_body, name, source)
                     if sub:
                         return sub
-            if isinstance(stmt, WhileStmt):
+            if isinstance(stmt, (WhileStmt, LoopStmt)):
                 sub = self._search_block_for_var_def(stmt.body, name, source)
                 if sub:
                     return sub
+            if isinstance(stmt, MatchStmt):
+                for arm in stmt.arms:
+                    sub = self._search_block_for_var_def(arm.body, name, source)
+                    if sub:
+                        return sub
+            if isinstance(stmt, AttemptStmt):
+                sub = self._search_block_for_var_def(stmt.try_body, name, source)
+                if sub:
+                    return sub
+                if stmt.rescue_var == name:
+                    rescue_line = stmt.rescue_body[0].line - 1 if stmt.rescue_body else stmt.line
+                    col = self._find_identifier_col_on_line(source, rescue_line, name, stmt.column)
+                    return (rescue_line, col)
+                if stmt.rescue_body:
+                    sub = self._search_block_for_var_def(stmt.rescue_body, name, source)
+                    if sub:
+                        return sub
+                if stmt.ensure_body:
+                    sub = self._search_block_for_var_def(stmt.ensure_body, name, source)
+                    if sub:
+                        return sub
             if isinstance(stmt, FnDecl):
                 for p in stmt.params:
                     if p.name == name:
@@ -1000,8 +1139,17 @@ class ObstacleLanguageServer:
                     max_l = max(max_l, cls._max_line_in_nodes(b.body, b.line))
                 if n.else_body:
                     max_l = max(max_l, cls._max_line_in_nodes(n.else_body, max_l))
-            elif isinstance(n, (ForStmt, WhileStmt, FnDecl)):
+            elif isinstance(n, (ForStmt, WhileStmt, LoopStmt, FnDecl)):
                 max_l = max(max_l, cls._max_line_in_nodes(n.body, n.line))
+            elif isinstance(n, MatchStmt):
+                for arm in n.arms:
+                    max_l = max(max_l, cls._max_line_in_nodes(arm.body, arm.line))
+            elif isinstance(n, AttemptStmt):
+                max_l = max(max_l, cls._max_line_in_nodes(n.try_body, n.line))
+                if n.rescue_body:
+                    max_l = max(max_l, cls._max_line_in_nodes(n.rescue_body, max_l))
+                if n.ensure_body:
+                    max_l = max(max_l, cls._max_line_in_nodes(n.ensure_body, max_l))
         return max_l
 
     # -------------------------------------------------------------------------

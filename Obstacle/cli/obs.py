@@ -17,6 +17,7 @@ from compiler.diagnostics.errors import ObstacleError
 from compiler.formatter.formatter import check_formatted, format_source
 from compiler.ir.obir import OBIRGenerator, OBIRModule
 from compiler.lexer.lexer import Lexer
+from compiler.linter.linter import lint_source
 from compiler.modules.resolver import ModuleResolver
 from compiler.parser.ast_nodes import ImportDecl
 from compiler.parser.parser import Parser
@@ -391,6 +392,15 @@ def main(argv: Any = None) -> int:
     )
     doc_p.add_argument("--json", action="store_true", help="Emit JSON health report")
 
+    # obs lint
+    lint_p = subparsers.add_parser(
+        "lint",
+        help="Run static code quality checks (W101-W106) on .obs source files or directories",
+    )
+    lint_p.add_argument("files", nargs="+", help="Path(s) to .obs files or directories to lint")
+    lint_p.add_argument("--strict", action="store_true", help="Exit with non-zero code if any warnings are found")
+    lint_p.add_argument("--json", action="store_true", help="Emit JSON lint report")
+
     # obs fmt / obs format
     for fmt_alias in ("fmt", "format"):
         fmt_p = subparsers.add_parser(
@@ -577,6 +587,40 @@ def main(argv: Any = None) -> int:
             f"{len(obir_mod.types)} custom types)"
         )
         return 0
+
+    if args.command == "lint":
+        target_files: List[Path] = []
+        for item in args.files:
+            p = Path(item)
+            if p.is_dir():
+                target_files.extend(sorted(p.rglob("*.obs")))
+            elif p.is_file():
+                target_files.append(p)
+            else:
+                print(f"[CliError] File or directory not found: '{item}'", file=sys.stderr)
+                return 1
+
+        all_warnings: List[dict] = []
+        for fpath in target_files:
+            raw = fpath.read_text(encoding="utf-8")
+            try:
+                warns = lint_source(raw, filename=fpath.name)
+            except ObstacleError as err:
+                print(err.format_diagnostic(), file=sys.stderr)
+                return 1
+            for w in warns:
+                all_warnings.append(w.to_dict())
+
+        if getattr(args, "json", False):
+            print(json.dumps({"files": len(target_files), "warning_count": len(all_warnings), "warnings": all_warnings}, indent=2))
+        else:
+            if not all_warnings:
+                print(f"[LINT OK] Checked {len(target_files)} file(s) — 0 warnings.")
+            else:
+                for w in all_warnings:
+                    print(w["formatted"])
+                print(f"[LINT] Found {len(all_warnings)} warning(s) across {len(target_files)} file(s).")
+        return 1 if (getattr(args, "strict", False) and len(all_warnings) > 0) else 0
 
     if args.command in ("fmt", "format"):
         if args.stdin:

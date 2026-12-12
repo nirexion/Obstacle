@@ -55,6 +55,7 @@ const CONTROL_KEYWORDS = new Set([
   'for',
   'in',
   'while',
+  'loop',
   'return',
   'break',
   'continue',
@@ -62,13 +63,14 @@ const CONTROL_KEYWORDS = new Set([
   'attempt',
   'rescue',
   'ensure',
+  'raise',
   'and',
   'or',
   'not',
   'as',
 ]);
 
-const BOOL_LITERALS = new Set(['true', 'false', 'enabled', 'disabled', 'Ok', 'Err']);
+const BOOL_LITERALS = new Set(['true', 'false', 'enabled', 'disabled', 'Ok', 'Err', 'Some', 'None']);
 
 const TYPE_NAMES = new Set([
   'Int',
@@ -76,6 +78,10 @@ const TYPE_NAMES = new Set([
   'Int16',
   'Int32',
   'Int64',
+  'UInt8',
+  'UInt16',
+  'UInt32',
+  'UInt64',
   'Float',
   'Float16',
   'Float32',
@@ -85,14 +91,18 @@ const TYPE_NAMES = new Set([
   'Text',
   'Char',
   'Byte',
+  'Unit',
   'Void',
   'List',
   'Array',
   'Map',
   'Set',
   'Tuple',
+  'Option',
   'Optional',
   'Result',
+  'Range',
+  'Error',
   'Tensor',
   'Vector',
   'Vec3',

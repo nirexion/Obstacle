@@ -182,6 +182,91 @@ action main():
 `,
   },
   {
+    id: 'gen2-basics',
+    filename: 'gen2_basics.obs',
+    title: 'Tutorial: Generation 2 Basics (store / change / seal / action / match / loop)',
+    category: 'Tutorial',
+    description:
+      'Beginner-friendly OBSTACLE Generation 2 starter: immutable store, mutable change, constant seal, default action parameters, when/otherwise, match pattern matching, and 1..=5 inclusive ranges.',
+    expectedOutput:
+      'Hello, Ada! (OBSTACLE v2)\nLevel: Architect | Sum 1..=5: 15\nLoop count: 3',
+    source: `module Gen2Basics
+
+seal VERSION: Int = 2
+
+action greet(name: Text, prefix: Text = "Hello") -> Text:
+    return prefix + ", " + name + "! (OBSTACLE v" + (VERSION as Text) + ")"
+
+action rank_for(score: Int) -> Text:
+    when score >= 90:
+        return "Architect"
+    otherwise when score >= 70:
+        return "Builder"
+    otherwise:
+        return "Explorer"
+
+action main():
+    store player = "Ada"
+    show(greet(player))
+
+    change total = 0
+    for n in 1..=5:
+        change total += n
+
+    store tier = rank_for(95)
+    match tier:
+        "Architect" => show("Level: Architect | Sum 1..=5: " + (total as Text))
+        _ => show("Level: Other")
+
+    change ticks = 0
+    loop 3:
+        change ticks += 1
+    show("Loop count: " + (ticks as Text))
+
+main()
+`,
+  },
+  {
+    id: 'gen2-collections-errors',
+    filename: 'gen2_collections_and_errors.obs',
+    title: 'Tutorial: Collections, JSON & Safe Error Recovery (attempt / rescue / Result)',
+    category: 'Tutorial',
+    description:
+      'Demonstrates Generation 2 Maps, Lists, Text helpers, JSON serialization/parsing, Result propagation with ?, and attempt/rescue/ensure error handling.',
+    expectedOutput:
+      'Tags: OBSTACLE | RUST | CPP\nConfig JSON: {"lang":"OBSTACLE","gen":2}\nSafe divide: 5\nCaught error: Cannot divide by zero\nCleanup complete',
+    source: `module Gen2CollectionsAndErrors
+
+action safe_divide(a: Int, b: Int) -> Result[Int, Text]:
+    when b == 0:
+        return Err("Cannot divide by zero")
+    return Ok(a / b)
+
+action main():
+    store raw = "  obstacle, rust, cpp  "
+    store parts = text_split(text_upper(text_trim(raw)), ", ")
+    show("Tags: " + text_join(parts, " | "))
+
+    store cfg = map_new()
+    map_set(cfg, "lang", "OBSTACLE")
+    map_set(cfg, "gen", 2)
+    store encoded = json_stringify(cfg)
+    show("Config JSON: " + encoded)
+
+    store ok_val = safe_divide(10, 2)
+    show("Safe divide: " + str(unwrap(ok_val)))
+
+    attempt:
+        store _bad = safe_divide(10, 0)?
+    rescue err:
+        show("Caught error: " + err.message)
+    ensure:
+        show("Cleanup complete")
+
+main()
+`,
+  },
+  {
     id: 'hello',
     filename: 'hello.obs',
     title: 'Hello World Module',

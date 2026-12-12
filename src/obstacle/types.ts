@@ -14,22 +14,35 @@ export enum TokenType {
   MODULE = 'MODULE',
   IMPORT = 'IMPORT',
   FN = 'FN',
+  ACTION = 'ACTION',
   LET = 'LET',
   MUT = 'MUT',
+  STORE = 'STORE',
+  CHANGE = 'CHANGE',
+  SEAL = 'SEAL',
   TYPE = 'TYPE',
   STRUCT = 'STRUCT',
+  DATA = 'DATA',
   ENUM = 'ENUM',
   TRAIT = 'TRAIT',
   IF = 'IF',
   ELIF = 'ELIF',
   ELSE = 'ELSE',
+  WHEN = 'WHEN',
+  OTHERWISE = 'OTHERWISE',
   FOR = 'FOR',
   IN = 'IN',
   WHILE = 'WHILE',
+  LOOP = 'LOOP',
   RETURN = 'RETURN',
   BREAK = 'BREAK',
   CONTINUE = 'CONTINUE',
   MATCH = 'MATCH',
+  ATTEMPT = 'ATTEMPT',
+  RESCUE = 'RESCUE',
+  ENSURE = 'ENSURE',
+  RAISE = 'RAISE',
+  AS = 'AS',
 
   AND = 'AND',
   OR = 'OR',
@@ -60,6 +73,10 @@ export enum TokenType {
   STAR_ASSIGN = 'STAR_ASSIGN',
   SLASH_ASSIGN = 'SLASH_ASSIGN',
   ARROW = 'ARROW',
+  FAT_ARROW = 'FAT_ARROW',
+  DOT_DOT = 'DOT_DOT',
+  DOT_DOT_EQ = 'DOT_DOT_EQ',
+  QUESTION = 'QUESTION',
 
   COLON = 'COLON',
   COMMA = 'COMMA',
@@ -88,6 +105,8 @@ export interface Diagnostic {
   source_line?: string;
   filename: string;
   formatted: string;
+  code?: string;
+  suggestion?: string;
 }
 
 export interface ASTNodeDict {
@@ -185,7 +204,13 @@ export interface ExampleProgram {
   id: string;
   filename: string;
   title: string;
-  category: 'AGI & Game Engine' | 'Acceptance' | 'General Computing' | 'AI & Tensors' | 'Diagnostics';
+  category:
+    | 'AGI & Game Engine'
+    | 'Acceptance'
+    | 'Tutorial'
+    | 'General Computing'
+    | 'AI & Tensors'
+    | 'Diagnostics';
   description: string;
   expectedOutput: string;
   source: string;
@@ -198,7 +223,8 @@ export interface AutomatedTestCaseResult {
     | 'Parser & AST (Milestone 3)'
     | 'Static Type System (Milestone 5)'
     | 'Interpreter & Acceptance (Milestone 4)'
-    | 'Generation 1 AGI & Game Engine';
+    | 'Generation 1 AGI & Game Engine'
+    | 'Generation 2 Universal Language';
   name: string;
   passed: boolean;
   assertionSummary: string;

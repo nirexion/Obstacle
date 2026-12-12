@@ -4,22 +4,35 @@ export const KEYWORDS: Record<string, TokenType> = {
   module: TokenType.MODULE,
   import: TokenType.IMPORT,
   fn: TokenType.FN,
+  action: TokenType.ACTION,
   let: TokenType.LET,
   mut: TokenType.MUT,
+  store: TokenType.STORE,
+  change: TokenType.CHANGE,
+  seal: TokenType.SEAL,
   type: TokenType.TYPE,
   struct: TokenType.STRUCT,
+  data: TokenType.DATA,
   enum: TokenType.ENUM,
   trait: TokenType.TRAIT,
   if: TokenType.IF,
   elif: TokenType.ELIF,
   else: TokenType.ELSE,
+  when: TokenType.WHEN,
+  otherwise: TokenType.OTHERWISE,
   for: TokenType.FOR,
   in: TokenType.IN,
   while: TokenType.WHILE,
+  loop: TokenType.LOOP,
   return: TokenType.RETURN,
   break: TokenType.BREAK,
   continue: TokenType.CONTINUE,
   match: TokenType.MATCH,
+  attempt: TokenType.ATTEMPT,
+  rescue: TokenType.RESCUE,
+  ensure: TokenType.ENSURE,
+  raise: TokenType.RAISE,
+  as: TokenType.AS,
   true: TokenType.BOOL_LITERAL,
   false: TokenType.BOOL_LITERAL,
   and: TokenType.AND,
@@ -37,22 +50,31 @@ export const TYPE_KEYWORDS = new Set<string>([
   'Int16',
   'Int32',
   'Int64',
+  'UInt8',
+  'UInt16',
+  'UInt32',
+  'UInt64',
   'Float',
   'Float16',
   'Float32',
   'Float64',
   'Bool',
   'String',
+  'Text',
   'Char',
   'Byte',
+  'Unit',
   'Void',
   'List',
   'Array',
   'Map',
   'Set',
   'Tuple',
+  'Option',
   'Optional',
   'Result',
+  'Range',
+  'Error',
   'Tensor',
   'World',
   'Agent',
@@ -75,14 +97,20 @@ export class ObstacleCompilerException extends Error {
     line: number,
     column: number,
     sourceLine?: string,
-    filename: string = '<input>'
+    filename: string = '<input>',
+    code?: string,
+    suggestion?: string
   ) {
-    const header = `[${stage}Error] ${filename}:${line}:${column}: ${message}`;
+    const codePart = code ? ` (${code})` : '';
+    const header = `[${stage}Error]${codePart} ${filename}:${line}:${column}: ${message}`;
     let formatted = header;
     if (sourceLine !== undefined) {
       const caretOffset = Math.max(0, column - 1);
       const pointer = ' '.repeat(caretOffset) + '^';
       formatted = `${header}\n    ${sourceLine}\n    ${pointer}`;
+    }
+    if (suggestion) {
+      formatted += `\n    Hint: ${suggestion}`;
     }
     super(formatted);
     this.diagnostic = {
@@ -93,6 +121,8 @@ export class ObstacleCompilerException extends Error {
       source_line: sourceLine,
       filename,
       formatted,
+      code,
+      suggestion,
     };
   }
 }
@@ -431,10 +461,21 @@ export class Lexer {
     const startCol = this.column;
     const ch = this.advance();
     const nxt = this.peek();
+
+    // 3-character operator: ..=
+    if (ch === '.' && nxt === '.' && this.peek(1) === '=') {
+      this.advance();
+      this.advance();
+      this.emit(TokenType.DOT_DOT_EQ, '..=', null, startLine, startCol);
+      return;
+    }
+
     const twoChar = ch + nxt;
 
     const twoCharMap: Record<string, TokenType> = {
       '->': TokenType.ARROW,
+      '=>': TokenType.FAT_ARROW,
+      '..': TokenType.DOT_DOT,
       '==': TokenType.EQ,
       '!=': TokenType.NEQ,
       '<=': TokenType.LTE,
@@ -462,6 +503,7 @@ export class Lexer {
       '<': TokenType.LT,
       '>': TokenType.GT,
       '=': TokenType.ASSIGN,
+      '?': TokenType.QUESTION,
       ':': TokenType.COLON,
       ',': TokenType.COMMA,
       '.': TokenType.DOT,

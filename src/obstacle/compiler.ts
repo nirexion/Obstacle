@@ -149,8 +149,8 @@ export class Parser {
 
   private parseTopLevelStmt(): ASTNodeDict {
     if (this.check(TokenType.IMPORT)) return this.parseImportDecl();
-    if (this.check(TokenType.FN)) return this.parseFnDecl();
-    if (this.check(TokenType.TYPE)) return this.parseTypeDecl();
+    if (this.check(TokenType.FN, TokenType.ACTION)) return this.parseFnDecl();
+    if (this.check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA)) return this.parseTypeDecl();
     if (
       this.check(TokenType.IDENTIFIER) &&
       ['world', 'agent', 'npc'].includes(this.current().lexeme) &&
@@ -167,12 +167,21 @@ export class Parser {
     if (this.check(TokenType.STRING_LITERAL)) {
       targetName = String(this.advance().literal);
     } else {
-      targetName = this.expectIdentOrType("Expected module name after 'import'").lexeme;
+      const parts = [this.expectIdentOrType("Expected module name after 'import'").lexeme];
+      while (this.match(TokenType.DOT)) {
+        parts.push(this.expectIdentOrType("Expected module path segment after '.'").lexeme);
+      }
+      targetName = parts.join('.');
+    }
+    let alias: string | null = null;
+    if (this.match(TokenType.AS)) {
+      alias = this.expectIdentOrType("Expected alias name after 'as'").lexeme;
     }
     this.expectStatementEnd('Expected newline after import declaration');
     return {
       kind: 'ImportDecl',
       module_path: targetName,
+      alias,
       line: impTok.line,
       column: impTok.column,
     };
@@ -297,25 +306,48 @@ export class Parser {
       }
       this.expect(TokenType.RBRACKET, "Expected ']' closing generic type arguments");
       typeStr = `${typeStr}[${args.join(', ')}]`;
+    } else if (this.match(TokenType.LT)) {
+      const args: string[] = [this.parseTypeExpr()];
+      while (this.match(TokenType.COMMA)) {
+        args.push(this.parseTypeExpr());
+      }
+      this.expect(TokenType.GT, "Expected '>' closing generic type arguments");
+      typeStr = `${typeStr}[${args.join(', ')}]`;
     }
     return typeStr;
   }
 
+  private parseGenericTypeParams(): string[] {
+    const typeParams: string[] = [];
+    if (this.match(TokenType.LT)) {
+      typeParams.push(this.expectIdentOrType('Expected generic type parameter').lexeme);
+      while (this.match(TokenType.COMMA)) {
+        typeParams.push(this.expectIdentOrType('Expected generic type parameter').lexeme);
+      }
+      this.expect(TokenType.GT, "Expected '>' after generic type parameters");
+    }
+    return typeParams;
+  }
+
   private parseFnDecl(): ASTNodeDict {
-    const fnTok = this.expect(TokenType.FN, "Expected 'fn'");
-    const nameTok = this.expect(TokenType.IDENTIFIER, "Expected function name after 'fn'");
+    const fnTok = this.check(TokenType.ACTION)
+      ? this.advance()
+      : this.expect(TokenType.FN, "Expected 'fn' or 'action'");
+    const nameTok = this.expect(TokenType.IDENTIFIER, `Expected function name after '${fnTok.lexeme}'`);
+    const typeParams = this.parseGenericTypeParams();
     this.expect(TokenType.LPAREN, "Expected '(' after function name");
 
     const params: ASTNodeDict[] = [];
     if (!this.check(TokenType.RPAREN)) {
       params.push(this.parseParam());
       while (this.match(TokenType.COMMA)) {
+        if (this.check(TokenType.RPAREN)) break;
         params.push(this.parseParam());
       }
     }
     this.expect(TokenType.RPAREN, "Expected ')' after function parameters");
 
-    let returnType = 'Void';
+    let returnType: string | null = fnTok.type === TokenType.FN ? 'Void' : null;
     if (this.match(TokenType.ARROW)) {
       returnType = this.parseTypeExpr();
     }
@@ -325,7 +357,9 @@ export class Parser {
 
     return {
       kind: 'FnDecl',
+      keyword: fnTok.lexeme,
       name: nameTok.lexeme,
+      type_params: typeParams,
       params,
       return_type: returnType,
       body,
@@ -336,23 +370,33 @@ export class Parser {
 
   private parseParam(): ASTNodeDict {
     const pTok = this.expect(TokenType.IDENTIFIER, 'Expected parameter name');
-    this.expect(TokenType.COLON, `Expected ':' and type annotation for parameter '${pTok.lexeme}'`);
-    const pType = this.parseTypeExpr();
+    let pType = 'Any';
+    if (this.match(TokenType.COLON)) {
+      pType = this.parseTypeExpr();
+    }
+    let defaultValue: ASTNodeDict | null = null;
+    if (this.match(TokenType.ASSIGN)) {
+      defaultValue = this.parseExpression();
+    }
     return {
       kind: 'Param',
       name: pTok.lexeme,
       type_annotation: pType,
+      default_value: defaultValue,
       line: pTok.line,
       column: pTok.column,
     };
   }
 
   private parseTypeDecl(): ASTNodeDict {
-    const typeTok = this.expect(TokenType.TYPE, "Expected 'type'");
-    const nameTok = this.expectIdentOrType("Expected custom type name after 'type'");
+    const typeTok = this.check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA)
+      ? this.advance()
+      : this.expect(TokenType.TYPE, "Expected 'type', 'struct', or 'data'");
+    const nameTok = this.expectIdentOrType(`Expected custom type name after '${typeTok.lexeme}'`);
+    const typeParams = this.parseGenericTypeParams();
     this.expect(TokenType.COLON, "Expected ':' after custom type name");
     this.expect(TokenType.NEWLINE, 'Expected newline after type header');
-    this.expect(TokenType.INDENT, "Expected indented field declarations inside 'type'");
+    this.expect(TokenType.INDENT, `Expected indented field declarations inside '${typeTok.lexeme}'`);
 
     const fields: ASTNodeDict[] = [];
     this.skipNewlines();
@@ -373,7 +417,9 @@ export class Parser {
     this.expect(TokenType.DEDENT, 'Expected end of indented type block');
     return {
       kind: 'TypeDecl',
+      keyword: typeTok.lexeme,
       name: nameTok.lexeme,
+      type_params: typeParams,
       fields,
       line: typeTok.line,
       column: typeTok.column,
@@ -395,18 +441,29 @@ export class Parser {
   }
 
   private parseStatement(): ASTNodeDict {
-    if (this.check(TokenType.LET, TokenType.MUT)) return this.parseVarDecl();
-    if (this.check(TokenType.IF)) return this.parseIfStmt();
+    if (this.check(TokenType.LET, TokenType.MUT, TokenType.STORE, TokenType.SEAL)) {
+      return this.parseVarDecl();
+    }
+    if (this.check(TokenType.CHANGE)) return this.parseChangeStmt();
+    if (this.check(TokenType.IF, TokenType.WHEN)) return this.parseIfStmt();
     if (this.check(TokenType.FOR)) return this.parseForStmt();
     if (this.check(TokenType.WHILE)) return this.parseWhileStmt();
+    if (this.check(TokenType.LOOP)) return this.parseLoopStmt();
+    if (this.check(TokenType.BREAK)) return this.parseBreakStmt();
+    if (this.check(TokenType.CONTINUE)) return this.parseContinueStmt();
+    if (this.check(TokenType.MATCH)) return this.parseMatchStmt();
+    if (this.check(TokenType.ATTEMPT)) return this.parseAttemptStmt();
+    if (this.check(TokenType.RAISE)) return this.parseRaiseStmt();
     if (this.check(TokenType.RETURN)) return this.parseReturnStmt();
-    if (this.check(TokenType.FN)) return this.parseFnDecl();
+    if (this.check(TokenType.FN, TokenType.ACTION)) return this.parseFnDecl();
+    if (this.check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA)) return this.parseTypeDecl();
     return this.parseAssignmentOrExprStmt();
   }
 
   private parseVarDecl(): ASTNodeDict {
     const kwTok = this.advance();
     const mutable = kwTok.type === TokenType.MUT;
+    const isConst = kwTok.type === TokenType.SEAL;
     const nameTok = this.expect(
       TokenType.IDENTIFIER,
       `Expected variable name after '${kwTok.lexeme}'`
@@ -423,8 +480,11 @@ export class Parser {
 
     return {
       kind: 'VarDecl',
+      keyword: kwTok.lexeme,
       name: nameTok.lexeme,
       mutable,
+      is_const: isConst,
+      is_change_rebind: false,
       type_annotation: typeAnnotation,
       initializer,
       line: kwTok.line,
@@ -432,10 +492,90 @@ export class Parser {
     };
   }
 
+  private parseChangeStmt(): ASTNodeDict {
+    const kwTok = this.expect(TokenType.CHANGE, "Expected 'change'");
+    // Case 1: `change x: Type = expr` -> explicit mutable VarDecl
+    if (this.check(TokenType.IDENTIFIER) && this.peek().type === TokenType.COLON) {
+      const nameTok = this.advance();
+      this.advance(); // ':'
+      const typeAnnotation = this.parseTypeExpr();
+      this.expect(TokenType.ASSIGN, `Expected '=' in declaration of '${nameTok.lexeme}'`);
+      const initializer = this.parseExpression();
+      this.expectStatementEnd('Expected newline after variable declaration');
+      return {
+        kind: 'VarDecl',
+        keyword: 'change',
+        name: nameTok.lexeme,
+        mutable: true,
+        is_const: false,
+        is_change_rebind: false,
+        type_annotation: typeAnnotation,
+        initializer,
+        line: kwTok.line,
+        column: kwTok.column,
+      };
+    }
+
+    // Case 2: `change x = expr` -> declare mutable if new, or reassign if existing mutable
+    if (this.check(TokenType.IDENTIFIER) && this.peek().type === TokenType.ASSIGN) {
+      const nameTok = this.advance();
+      this.advance(); // '='
+      const initializer = this.parseExpression();
+      this.expectStatementEnd('Expected newline after change statement');
+      return {
+        kind: 'VarDecl',
+        keyword: 'change',
+        name: nameTok.lexeme,
+        mutable: true,
+        is_const: false,
+        is_change_rebind: true,
+        type_annotation: null,
+        initializer,
+        line: kwTok.line,
+        column: kwTok.column,
+      };
+    }
+
+    // Case 3: `change target += expr` or `change obj.field = expr` or `change arr[i] = expr`
+    const target = this.parsePostfix();
+    if (
+      !this.check(
+        TokenType.ASSIGN,
+        TokenType.PLUS_ASSIGN,
+        TokenType.MINUS_ASSIGN,
+        TokenType.STAR_ASSIGN,
+        TokenType.SLASH_ASSIGN
+      )
+    ) {
+      const tok = this.current();
+      throw new ObstacleCompilerException(
+        'Parse',
+        `Expected assignment operator after 'change' target (got ${tok.type} '${tok.lexeme}')`,
+        tok.line,
+        tok.column,
+        this.getSourceLine(tok.line),
+        this.filename
+      );
+    }
+    const opTok = this.advance();
+    const value = this.parseExpression();
+    this.expectStatementEnd('Expected newline after change assignment');
+    return {
+      kind: 'AssignStmt',
+      target,
+      operator: opTok.lexeme,
+      value,
+      line: kwTok.line,
+      column: kwTok.column,
+    };
+  }
+
   private parseIfStmt(): ASTNodeDict {
-    const ifTok = this.expect(TokenType.IF, "Expected 'if'");
+    const ifTok = this.check(TokenType.WHEN)
+      ? this.advance()
+      : this.expect(TokenType.IF, "Expected 'if' or 'when'");
     const cond = this.parseExpression();
-    this.expect(TokenType.COLON, "Expected ':' after 'if' condition");
+    this.expect(TokenType.COLON, `Expected ':' after '${ifTok.lexeme}' condition`);
     const body = this.parseBlock();
 
     const branches: ASTNodeDict[] = [
@@ -443,10 +583,16 @@ export class Parser {
     ];
 
     this.skipNewlines();
-    while (this.check(TokenType.ELIF)) {
+    while (
+      this.check(TokenType.ELIF) ||
+      (this.check(TokenType.OTHERWISE) && this.peek().type === TokenType.WHEN)
+    ) {
       const elifTok = this.advance();
+      if (elifTok.type === TokenType.OTHERWISE) {
+        this.advance(); // consume 'when'
+      }
       const elifCond = this.parseExpression();
-      this.expect(TokenType.COLON, "Expected ':' after 'elif' condition");
+      this.expect(TokenType.COLON, "Expected ':' after branch condition");
       const elifBody = this.parseBlock();
       branches.push({
         kind: 'IfBranch',
@@ -459,9 +605,9 @@ export class Parser {
     }
 
     let elseBody: ASTNodeDict[] | null = null;
-    if (this.check(TokenType.ELSE)) {
-      this.advance();
-      this.expect(TokenType.COLON, "Expected ':' after 'else'");
+    if (this.check(TokenType.ELSE, TokenType.OTHERWISE)) {
+      const elseTok = this.advance();
+      this.expect(TokenType.COLON, `Expected ':' after '${elseTok.lexeme}'`);
       elseBody = this.parseBlock();
     }
 
@@ -502,6 +648,157 @@ export class Parser {
       body,
       line: whileTok.line,
       column: whileTok.column,
+    };
+  }
+
+  private parseLoopStmt(): ASTNodeDict {
+    const loopTok = this.expect(TokenType.LOOP, "Expected 'loop'");
+    let count: ASTNodeDict | null = null;
+    if (!this.check(TokenType.COLON)) {
+      count = this.parseExpression();
+    }
+    this.expect(TokenType.COLON, "Expected ':' after 'loop'");
+    const body = this.parseBlock();
+    return {
+      kind: 'LoopStmt',
+      count,
+      body,
+      line: loopTok.line,
+      column: loopTok.column,
+    };
+  }
+
+  private parseBreakStmt(): ASTNodeDict {
+    const tok = this.expect(TokenType.BREAK, "Expected 'break'");
+    this.expectStatementEnd("Expected newline after 'break'");
+    return { kind: 'BreakStmt', line: tok.line, column: tok.column };
+  }
+
+  private parseContinueStmt(): ASTNodeDict {
+    const tok = this.expect(TokenType.CONTINUE, "Expected 'continue'");
+    this.expectStatementEnd("Expected newline after 'continue'");
+    return { kind: 'ContinueStmt', line: tok.line, column: tok.column };
+  }
+
+  private parseMatchStmt(): ASTNodeDict {
+    const matchTok = this.expect(TokenType.MATCH, "Expected 'match'");
+    const subject = this.parseExpression();
+    this.expect(TokenType.COLON, "Expected ':' after 'match' expression");
+    this.expect(TokenType.NEWLINE, "Expected newline after 'match' header");
+    this.skipNewlines();
+    this.expect(TokenType.INDENT, "Expected indented match arms inside 'match'");
+
+    const arms: ASTNodeDict[] = [];
+    this.skipNewlines();
+    while (!this.check(TokenType.DEDENT, TokenType.EOF)) {
+      const armTok = this.current();
+      const patterns: ASTNodeDict[] = [];
+      let isWildcard = false;
+
+      if (
+        this.check(TokenType.OTHERWISE, TokenType.ELSE) ||
+        (this.check(TokenType.IDENTIFIER) && this.current().lexeme === '_')
+      ) {
+        this.advance();
+        isWildcard = true;
+      } else {
+        patterns.push(this.parseExpression());
+        while (this.match(TokenType.COMMA)) {
+          patterns.push(this.parseExpression());
+        }
+      }
+
+      let body: ASTNodeDict[] = [];
+      if (this.match(TokenType.FAT_ARROW)) {
+        if (this.check(TokenType.NEWLINE)) {
+          body = this.parseBlock();
+        } else {
+          body = [this.parseStatement()];
+        }
+      } else {
+        this.expect(TokenType.COLON, "Expected '=>' or ':' after match arm pattern");
+        if (this.check(TokenType.NEWLINE)) {
+          body = this.parseBlock();
+        } else {
+          body = [this.parseStatement()];
+        }
+      }
+
+      arms.push({
+        kind: 'MatchArm',
+        patterns,
+        is_wildcard: isWildcard,
+        body,
+        line: armTok.line,
+        column: armTok.column,
+      });
+      this.skipNewlines();
+    }
+    this.expect(TokenType.DEDENT, "Expected dedent at end of 'match'");
+    return {
+      kind: 'MatchStmt',
+      subject,
+      arms,
+      line: matchTok.line,
+      column: matchTok.column,
+    };
+  }
+
+  private parseAttemptStmt(): ASTNodeDict {
+    const attTok = this.expect(TokenType.ATTEMPT, "Expected 'attempt'");
+    this.expect(TokenType.COLON, "Expected ':' after 'attempt'");
+    const tryBody = this.parseBlock();
+
+    let rescueVar: string | null = null;
+    let rescueBody: ASTNodeDict[] | null = null;
+    let ensureBody: ASTNodeDict[] | null = null;
+
+    this.skipNewlines();
+    if (this.match(TokenType.RESCUE)) {
+      if (this.check(TokenType.IDENTIFIER)) {
+        rescueVar = this.advance().lexeme;
+      }
+      this.expect(TokenType.COLON, "Expected ':' after 'rescue'");
+      rescueBody = this.parseBlock();
+      this.skipNewlines();
+    }
+
+    if (this.match(TokenType.ENSURE)) {
+      this.expect(TokenType.COLON, "Expected ':' after 'ensure'");
+      ensureBody = this.parseBlock();
+    }
+
+    if (!rescueBody && !ensureBody) {
+      throw new ObstacleCompilerException(
+        'Parse',
+        "'attempt' block must be followed by 'rescue' and/or 'ensure'",
+        attTok.line,
+        attTok.column,
+        this.getSourceLine(attTok.line),
+        this.filename
+      );
+    }
+
+    return {
+      kind: 'AttemptStmt',
+      try_body: tryBody,
+      rescue_var: rescueVar,
+      rescue_body: rescueBody,
+      ensure_body: ensureBody,
+      line: attTok.line,
+      column: attTok.column,
+    };
+  }
+
+  private parseRaiseStmt(): ASTNodeDict {
+    const tok = this.expect(TokenType.RAISE, "Expected 'raise'");
+    const value = this.parseExpression();
+    this.expectStatementEnd("Expected newline after 'raise' expression");
+    return {
+      kind: 'RaiseStmt',
+      value,
+      line: tok.line,
+      column: tok.column,
     };
   }
 
@@ -628,15 +925,32 @@ export class Parser {
   }
 
   private parseComparison(): ASTNodeDict {
-    let expr = this.parseAdditive();
+    let expr = this.parseRange();
     while (this.check(TokenType.LT, TokenType.LTE, TokenType.GT, TokenType.GTE)) {
       const op = this.advance();
-      const right = this.parseAdditive();
+      const right = this.parseRange();
       expr = {
         kind: 'BinaryExpr',
         operator: op.lexeme,
         left: expr,
         right,
+        line: expr.line,
+        column: expr.column,
+      };
+    }
+    return expr;
+  }
+
+  private parseRange(): ASTNodeDict {
+    const expr = this.parseAdditive();
+    if (this.check(TokenType.DOT_DOT, TokenType.DOT_DOT_EQ)) {
+      const op = this.advance();
+      const end = this.parseAdditive();
+      return {
+        kind: 'RangeExpr',
+        start: expr,
+        end,
+        inclusive: op.type === TokenType.DOT_DOT_EQ,
         line: expr.line,
         column: expr.column,
       };
@@ -662,15 +976,30 @@ export class Parser {
   }
 
   private parseMultiplicative(): ASTNodeDict {
-    let expr = this.parsePower();
+    let expr = this.parseCast();
     while (this.check(TokenType.STAR, TokenType.SLASH, TokenType.PERCENT, TokenType.AT)) {
       const op = this.advance();
-      const right = this.parsePower();
+      const right = this.parseCast();
       expr = {
         kind: 'BinaryExpr',
         operator: op.lexeme,
         left: expr,
         right,
+        line: expr.line,
+        column: expr.column,
+      };
+    }
+    return expr;
+  }
+
+  private parseCast(): ASTNodeDict {
+    let expr = this.parsePower();
+    while (this.match(TokenType.AS)) {
+      const targetType = this.parseTypeExpr();
+      expr = {
+        kind: 'CastExpr',
+        expression: expr,
+        target_type: targetType,
         line: expr.line,
         column: expr.column,
       };
@@ -717,6 +1046,7 @@ export class Parser {
         if (!this.check(TokenType.RPAREN)) {
           args.push(this.parseCallArg());
           while (this.match(TokenType.COMMA)) {
+            if (this.check(TokenType.RPAREN)) break;
             args.push(this.parseCallArg());
           }
         }
@@ -747,6 +1077,13 @@ export class Parser {
           line: expr.line,
           column: expr.column,
         };
+      } else if (this.match(TokenType.QUESTION)) {
+        expr = {
+          kind: 'TryPropagateExpr',
+          expression: expr,
+          line: expr.line,
+          column: expr.column,
+        };
       } else {
         break;
       }
@@ -755,7 +1092,10 @@ export class Parser {
   }
 
   private parseCallArg(): { name: string | null; value: ASTNodeDict } {
-    if (this.check(TokenType.IDENTIFIER) && this.peek().type === TokenType.COLON) {
+    if (
+      this.check(TokenType.IDENTIFIER) &&
+      (this.peek().type === TokenType.COLON || this.peek().type === TokenType.ASSIGN)
+    ) {
       const nameTok = this.advance();
       this.advance();
       return { name: nameTok.lexeme, value: this.parseExpression() };
@@ -856,11 +1196,27 @@ export class Parser {
 
 // --- Static Type Checker & Semantic Analyzer ---
 
-const INTEGER_TYPES = new Set(['Int', 'Int8', 'Int16', 'Int32', 'Int64', 'Byte']);
+const INTEGER_TYPES = new Set([
+  'Int',
+  'Int8',
+  'Int16',
+  'Int32',
+  'Int64',
+  'UInt8',
+  'UInt16',
+  'UInt32',
+  'UInt64',
+  'Byte',
+]);
 const FLOAT_TYPES = new Set(['Float', 'Float16', 'Float32', 'Float64']);
 
 function normalizeType(t: string): string {
-  return t === 'Float' ? 'Float64' : t;
+  if (t === 'Float') return 'Float64';
+  if (t === 'Text') return 'String';
+  if (t === 'Unit') return 'Void';
+  if (t === 'Optional') return 'Option';
+  if (t.includes('Text')) return t.replace(/\bText\b/g, 'String');
+  return t;
 }
 
 function isNumericType(t: string): boolean {
@@ -879,28 +1235,32 @@ function isTypeCompatible(expected: string, actual: string): boolean {
   if (INTEGER_TYPES.has(exp) && INTEGER_TYPES.has(act)) return true;
   if (FLOAT_TYPES.has(exp) && (isNumericType(act) || act === 'Tensor')) return true;
   if (exp.startsWith('List') && act === 'List[Any]') return true;
+  if (exp.startsWith('List[') && act === 'Range') return true;
+  if (exp.startsWith('Map') && act.startsWith('Map')) return true;
+  if (exp.startsWith('Result') && act.startsWith('Result')) return true;
+  if (exp.startsWith('Option') && act.startsWith('Option')) return true;
   return false;
 }
 
 class Scope {
   public scopeName: string;
   public parent: Scope | null;
-  public symbols = new Map<string, SymbolInfo>();
+  public symbols = new Map<string, SymbolInfo & { is_const?: boolean; min_arity?: number; param_names?: string[] }>();
 
   constructor(scopeName: string, parent: Scope | null = null) {
     this.scopeName = scopeName;
     this.parent = parent;
   }
 
-  public define(sym: SymbolInfo): void {
+  public define(sym: SymbolInfo & { is_const?: boolean; min_arity?: number; param_names?: string[] }): void {
     this.symbols.set(sym.name, sym);
   }
 
-  public resolveLocal(name: string): SymbolInfo | undefined {
+  public resolveLocal(name: string): (SymbolInfo & { is_const?: boolean; min_arity?: number; param_names?: string[] }) | undefined {
     return this.symbols.get(name);
   }
 
-  public resolve(name: string): SymbolInfo | undefined {
+  public resolve(name: string): (SymbolInfo & { is_const?: boolean; min_arity?: number; param_names?: string[] }) | undefined {
     const found = this.symbols.get(name);
     if (found) return found;
     if (this.parent) return this.parent.resolve(name);
@@ -911,14 +1271,18 @@ class Scope {
 export class SemanticAnalyzer {
   private sourceLines: string[];
   private filename: string;
-  private globalScope = new Scope('global');
+  private builtinScope = new Scope('builtin');
+  private globalScope: Scope;
   private currentScope: Scope;
   private recordedSymbols: SymbolInfo[] = [];
   private currentFnReturn: string | null = null;
+  private currentFnInferredReturn: string | null = null;
+  private loopDepth = 0;
 
   constructor(source = '', filename = '<input>') {
     this.sourceLines = source ? source.replace(/\r\n/g, '\n').split('\n') : [];
     this.filename = filename;
+    this.globalScope = new Scope('global', this.builtinScope);
     this.currentScope = this.globalScope;
     this.registerBuiltins();
   }
@@ -930,37 +1294,98 @@ export class SemanticAnalyzer {
     return undefined;
   }
 
-  private error(message: string, node: { line: number; column: number }): ObstacleCompilerException {
+  private error(
+    message: string,
+    node: { line: number; column: number },
+    code?: string,
+    suggestion?: string
+  ): ObstacleCompilerException {
     return new ObstacleCompilerException(
       'Semantic',
       message,
       node.line,
       node.column,
       this.getSourceLine(node.line),
-      this.filename
+      this.filename,
+      code,
+      suggestion
     );
   }
 
   private registerBuiltins(): void {
     const builtins: Array<[string, string]> = [
       ['print', 'Void'],
+      ['show', 'Void'],
       ['range', 'List[Int]'],
       ['len', 'Int'],
       ['str', 'String'],
       ['to_str', 'String'],
       ['int', 'Int'],
       ['float', 'Float64'],
+      ['bool', 'Bool'],
+      ['typeof', 'String'],
       ['abs', 'Float64'],
       ['sum', 'Float64'],
       ['min', 'Float64'],
       ['max', 'Float64'],
       ['sqrt', 'Float64'],
+      ['pow', 'Float64'],
+      ['floor', 'Int'],
+      ['ceil', 'Int'],
+      ['round', 'Int'],
+      ['log', 'Float64'],
+      ['pi', 'Float64'],
       ['sin', 'Float64'],
       ['cos', 'Float64'],
       ['lerp', 'Float64'],
       ['clamp', 'Float64'],
       ['deg_to_rad', 'Float64'],
       ['rad_to_deg', 'Float64'],
+      // Result & Option & Assertions
+      ['Ok', 'Result[Any, Any]'],
+      ['Err', 'Result[Any, Any]'],
+      ['Some', 'Option[Any]'],
+      ['None', 'Option[Any]'],
+      ['is_ok', 'Bool'],
+      ['is_err', 'Bool'],
+      ['is_some', 'Bool'],
+      ['is_none', 'Bool'],
+      ['unwrap', 'Any'],
+      ['unwrap_or', 'Any'],
+      ['assert_eq', 'Void'],
+      ['assert_true', 'Void'],
+      // Text stdlib
+      ['text_upper', 'String'],
+      ['text_lower', 'String'],
+      ['text_trim', 'String'],
+      ['text_split', 'List[String]'],
+      ['text_join', 'String'],
+      ['text_contains', 'Bool'],
+      ['text_replace', 'String'],
+      ['text_starts_with', 'Bool'],
+      ['text_ends_with', 'Bool'],
+      ['text_slice', 'String'],
+      // Collections stdlib
+      ['list_push', 'List[Any]'],
+      ['list_pop', 'Any'],
+      ['list_slice', 'List[Any]'],
+      ['list_contains', 'Bool'],
+      ['list_reverse', 'List[Any]'],
+      ['list_sort', 'List[Any]'],
+      ['map_new', 'Map[String, Any]'],
+      ['map_set', 'Map[String, Any]'],
+      ['map_get', 'Any'],
+      ['map_has', 'Bool'],
+      ['map_remove', 'Bool'],
+      ['map_keys', 'List[String]'],
+      ['map_values', 'List[Any]'],
+      // JSON & IO
+      ['json_stringify', 'String'],
+      ['json_parse', 'Result[Any, String]'],
+      ['io_read_text', 'Result[String, String]'],
+      ['io_write_text', 'Result[Bool, String]'],
+      ['io_exists', 'Bool'],
+      // 3D Math / ECS / Engine
       ['vec2', 'Vec2'],
       ['vec3', 'Vec3'],
       ['vec3_add', 'Vec3'],
@@ -1002,7 +1427,7 @@ export class SemanticAnalyzer {
       ['ai_generate_game_blueprint', 'String'],
     ];
     for (const [name, ret] of builtins) {
-      this.globalScope.define({
+      this.builtinScope.define({
         name,
         kind: 'builtin',
         type: ret,
@@ -1016,6 +1441,7 @@ export class SemanticAnalyzer {
     }
 
     const engineTypes: Array<[string, Record<string, string>]> = [
+      ['Error', { message: 'String', code: 'String' }],
       ['Vec2', { x: 'Float64', y: 'Float64' }],
       ['Vec3', { x: 'Float64', y: 'Float64', z: 'Float64' }],
       ['Quat', { x: 'Float64', y: 'Float64', z: 'Float64', w: 'Float64' }],
@@ -1071,7 +1497,7 @@ export class SemanticAnalyzer {
       ],
     ];
     for (const [tName, tFields] of engineTypes) {
-      this.globalScope.define({
+      this.builtinScope.define({
         name: tName,
         kind: 'type',
         type: tName,
@@ -1203,13 +1629,31 @@ export class SemanticAnalyzer {
       case 'FnDecl': {
         const name = node.name as string;
         if (this.currentScope.resolveLocal(name)) {
-          throw this.error(`Function '${name}' is already defined in this scope`, node);
+          throw this.error(`Function '${name}' is already defined in this scope`, node, 'E201');
         }
         const params = (node.params as ASTNodeDict[]) || [];
-        const retType = normalizeType(node.return_type as string);
-        const paramTypes = params.map((p) => normalizeType(p.type_annotation as string));
+        const explicitRet = node.return_type ? normalizeType(node.return_type as string) : null;
+        const retType = explicitRet ?? 'Any';
+        const paramTypes = params.map((p) => normalizeType((p.type_annotation as string) || 'Any'));
+        const paramNames = params.map((p) => p.name as string);
+        let minArity = 0;
+        for (const p of params) {
+          if (p.default_value) {
+            const defT = this.inferExpr(p.default_value as ASTNodeDict);
+            const pT = normalizeType((p.type_annotation as string) || 'Any');
+            if (pT !== 'Any' && !isTypeCompatible(pT, defT)) {
+              throw this.error(
+                `Default value for parameter '${p.name}' expects '${pT}', got '${defT}'`,
+                p,
+                'E203'
+              );
+            }
+          } else {
+            minArity += 1;
+          }
+        }
 
-        const fnSym: SymbolInfo = {
+        const fnSym: SymbolInfo & { min_arity?: number; param_names?: string[] } = {
           name,
           kind: 'function',
           type: retType,
@@ -1219,19 +1663,23 @@ export class SemanticAnalyzer {
           column: node.column,
           param_types: paramTypes,
           fields: {},
+          min_arity: minArity,
+          param_names: paramNames,
         };
         this.currentScope.define(fnSym);
         this.recordedSymbols.push(fnSym);
 
         const prevRet = this.currentFnReturn;
-        this.currentFnReturn = retType;
+        const prevInferred = this.currentFnInferredReturn;
+        this.currentFnReturn = explicitRet;
+        this.currentFnInferredReturn = explicitRet ? null : 'Void';
         this.pushScope(`fn:${name}`);
 
         for (const p of params) {
           const pSym: SymbolInfo = {
             name: p.name as string,
             kind: 'parameter',
-            type: normalizeType(p.type_annotation as string),
+            type: normalizeType((p.type_annotation as string) || 'Any'),
             mutable: false,
             scope: this.currentScope.scopeName,
             line: p.line,
@@ -1247,17 +1695,47 @@ export class SemanticAnalyzer {
           this.checkStmt(s);
         }
 
+        if (!explicitRet && this.currentFnInferredReturn) {
+          fnSym.type = this.currentFnInferredReturn;
+        }
+
         this.popScope();
         this.currentFnReturn = prevRet;
+        this.currentFnInferredReturn = prevInferred;
         break;
       }
 
       case 'VarDecl': {
         const name = node.name as string;
+        const isChangeRebind = Boolean(node.is_change_rebind);
+        const existing = isChangeRebind ? this.currentScope.resolve(name) : this.currentScope.resolveLocal(name);
+
+        if (isChangeRebind && existing && existing.kind === 'variable') {
+          if (!existing.mutable) {
+            const kindWord = existing.is_const ? 'constant (seal)' : 'immutable binding (store/let)';
+            throw this.error(
+              `Cannot reassign ${kindWord} '${name}'`,
+              node,
+              'E204',
+              `Declare '${name}' with 'change ${name} = ...' if you need to update it later.`
+            );
+          }
+          const rhsType = this.inferExpr(node.initializer as ASTNodeDict);
+          if (!isTypeCompatible(existing.type, rhsType)) {
+            throw this.error(
+              `Cannot assign value of type '${rhsType}' to variable '${name}' of type '${existing.type}'`,
+              node,
+              'E203'
+            );
+          }
+          break;
+        }
+
         if (this.currentScope.resolveLocal(name)) {
           throw this.error(
             `Variable '${name}' is already declared in scope '${this.currentScope.scopeName}'`,
-            node
+            node,
+            'E201'
           );
         }
         const inferred = this.inferExpr(node.initializer as ASTNodeDict);
@@ -1267,16 +1745,19 @@ export class SemanticAnalyzer {
           if (!isTypeCompatible(declared, inferred)) {
             throw this.error(
               `Type mismatch in declaration of '${name}': expected '${declared}', got '${inferred}'`,
-              node
+              node,
+              'E203',
+              `Convert the value explicitly (e.g. 'as ${declared}') or adjust the type annotation.`
             );
           }
           finalType = declared;
         }
-        const sym: SymbolInfo = {
+        const sym: SymbolInfo & { is_const?: boolean } = {
           name,
           kind: 'variable',
           type: finalType,
           mutable: Boolean(node.mutable),
+          is_const: Boolean(node.is_const),
           scope: this.currentScope.scopeName,
           line: node.line,
           column: node.column,
@@ -1295,18 +1776,26 @@ export class SemanticAnalyzer {
           const tName = target.name as string;
           const sym = this.currentScope.resolve(tName);
           if (!sym) {
-            throw this.error(`Undefined variable '${tName}'`, target);
+            throw this.error(
+              `Undefined variable '${tName}'`,
+              target,
+              'E202',
+              `Declare '${tName}' first with 'change ${tName} = ...'.`
+            );
           }
           if (!sym.mutable) {
             throw this.error(
-              `Cannot assign to immutable binding '${tName}' declared with 'let' (use 'mut' for mutable variables)`,
-              node
+              `Cannot assign to immutable binding '${tName}' declared with 'let' or 'store' (use 'change' or 'mut' for mutable variables)`,
+              node,
+              'E204',
+              `Change the declaration to 'change ${tName} = ...'.`
             );
           }
           if (!isTypeCompatible(sym.type, rhsType)) {
             throw this.error(
               `Cannot assign value of type '${rhsType}' to variable '${tName}' of type '${sym.type}'`,
-              node
+              node,
+              'E203'
             );
           }
         } else {
@@ -1314,7 +1803,8 @@ export class SemanticAnalyzer {
           if (!isTypeCompatible(targetType, rhsType)) {
             throw this.error(
               `Cannot assign value of type '${rhsType}' to target of type '${targetType}'`,
-              node
+              node,
+              'E203'
             );
           }
         }
@@ -1328,8 +1818,9 @@ export class SemanticAnalyzer {
           const condType = this.inferExpr(cond);
           if (condType !== 'Bool' && condType !== 'Any') {
             throw this.error(
-              `Condition in 'if' statement must have type 'Bool', got '${condType}'`,
-              cond
+              `Condition in 'if'/'when' statement must have type 'Bool', got '${condType}'`,
+              cond,
+              'E203'
             );
           }
           this.pushScope('if');
@@ -1354,15 +1845,23 @@ export class SemanticAnalyzer {
         let elemType = 'Int';
         if (iterType.startsWith('List[') && iterType.endsWith(']')) {
           elemType = iterType.slice(5, -1);
+        } else if (iterType === 'Range') {
+          elemType = 'Int';
+        } else if (iterType === 'String') {
+          elemType = 'String';
+        } else if (iterType.startsWith('Map')) {
+          elemType = 'String';
         } else if (iterType === 'Tensor') {
           elemType = 'Float64';
         } else if (iterType !== 'Any') {
           throw this.error(
             `Expression of type '${iterType}' is not iterable in 'for' loop`,
-            iterable
+            iterable,
+            'E203'
           );
         }
         this.pushScope('for');
+        this.loopDepth += 1;
         const loopSym: SymbolInfo = {
           name: node.iterator_name as string,
           kind: 'variable',
@@ -1379,6 +1878,7 @@ export class SemanticAnalyzer {
         for (const s of (node.body as ASTNodeDict[]) || []) {
           this.checkStmt(s);
         }
+        this.loopDepth -= 1;
         this.popScope();
         break;
       }
@@ -1389,27 +1889,128 @@ export class SemanticAnalyzer {
         if (condType !== 'Bool' && condType !== 'Any') {
           throw this.error(
             `Condition in 'while' loop must have type 'Bool', got '${condType}'`,
-            cond
+            cond,
+            'E203'
           );
         }
         this.pushScope('while');
+        this.loopDepth += 1;
         for (const s of (node.body as ASTNodeDict[]) || []) {
           this.checkStmt(s);
         }
+        this.loopDepth -= 1;
         this.popScope();
         break;
       }
 
+      case 'LoopStmt': {
+        if (node.count) {
+          const countT = this.inferExpr(node.count as ASTNodeDict);
+          if (!INTEGER_TYPES.has(countT) && countT !== 'Any') {
+            throw this.error(
+              `'loop' repeat count must be an integer, got '${countT}'`,
+              node.count as ASTNodeDict,
+              'E203'
+            );
+          }
+        }
+        this.pushScope('loop');
+        this.loopDepth += 1;
+        for (const s of (node.body as ASTNodeDict[]) || []) {
+          this.checkStmt(s);
+        }
+        this.loopDepth -= 1;
+        this.popScope();
+        break;
+      }
+
+      case 'BreakStmt': {
+        if (this.loopDepth <= 0) {
+          throw this.error("'break' can only be used inside a loop", node, 'E206');
+        }
+        break;
+      }
+
+      case 'ContinueStmt': {
+        if (this.loopDepth <= 0) {
+          throw this.error("'continue' can only be used inside a loop", node, 'E206');
+        }
+        break;
+      }
+
+      case 'MatchStmt': {
+        this.inferExpr(node.subject as ASTNodeDict);
+        for (const arm of (node.arms as ASTNodeDict[]) || []) {
+          for (const pat of (arm.patterns as ASTNodeDict[]) || []) {
+            this.inferExpr(pat);
+          }
+          this.pushScope('match_arm');
+          for (const s of (arm.body as ASTNodeDict[]) || []) {
+            this.checkStmt(s);
+          }
+          this.popScope();
+        }
+        break;
+      }
+
+      case 'AttemptStmt': {
+        this.pushScope('attempt');
+        for (const s of (node.try_body as ASTNodeDict[]) || []) {
+          this.checkStmt(s);
+        }
+        this.popScope();
+        if (node.rescue_body) {
+          this.pushScope('rescue');
+          if (node.rescue_var) {
+            const errSym: SymbolInfo = {
+              name: node.rescue_var as string,
+              kind: 'variable',
+              type: 'Error',
+              mutable: false,
+              scope: this.currentScope.scopeName,
+              line: node.line,
+              column: node.column,
+              param_types: [],
+              fields: { message: 'String', code: 'String' },
+            };
+            this.currentScope.define(errSym);
+            this.recordedSymbols.push(errSym);
+          }
+          for (const s of (node.rescue_body as ASTNodeDict[]) || []) {
+            this.checkStmt(s);
+          }
+          this.popScope();
+        }
+        if (node.ensure_body) {
+          this.pushScope('ensure');
+          for (const s of (node.ensure_body as ASTNodeDict[]) || []) {
+            this.checkStmt(s);
+          }
+          this.popScope();
+        }
+        break;
+      }
+
+      case 'RaiseStmt': {
+        this.inferExpr(node.value as ASTNodeDict);
+        break;
+      }
+
       case 'ReturnStmt': {
-        if (!this.currentFnReturn) {
-          throw this.error("'return' statement cannot appear outside a function", node);
+        if (this.currentFnReturn === null && this.currentFnInferredReturn === null) {
+          throw this.error("'return' statement cannot appear outside a function", node, 'E206');
         }
         const actual = node.value ? this.inferExpr(node.value as ASTNodeDict) : 'Void';
-        if (!isTypeCompatible(this.currentFnReturn, actual)) {
-          throw this.error(
-            `Return type mismatch: function expects '${this.currentFnReturn}', but 'return' provides '${actual}'`,
-            node
-          );
+        if (this.currentFnReturn !== null) {
+          if (!isTypeCompatible(this.currentFnReturn, actual)) {
+            throw this.error(
+              `Return type mismatch: function expects '${this.currentFnReturn}', but 'return' provides '${actual}'`,
+              node,
+              'E203'
+            );
+          }
+        } else {
+          this.currentFnInferredReturn = actual;
         }
         break;
       }
@@ -1430,9 +2031,44 @@ export class SemanticAnalyzer {
         const name = expr.name as string;
         const sym = this.currentScope.resolve(name);
         if (!sym) {
-          throw this.error(`Undefined identifier '${name}'`, expr);
+          throw this.error(
+            `Undefined identifier '${name}'`,
+            expr,
+            'E202',
+            `Check spelling or declare '${name}' with 'store ${name} = ...'.`
+          );
         }
         return sym.type;
+      }
+
+      case 'RangeExpr': {
+        const startT = this.inferExpr(expr.start as ASTNodeDict);
+        const endT = this.inferExpr(expr.end as ASTNodeDict);
+        if (!INTEGER_TYPES.has(startT) && startT !== 'Any') {
+          throw this.error(`Range start must be an integer, got '${startT}'`, expr.start as ASTNodeDict, 'E203');
+        }
+        if (!INTEGER_TYPES.has(endT) && endT !== 'Any') {
+          throw this.error(`Range end must be an integer, got '${endT}'`, expr.end as ASTNodeDict, 'E203');
+        }
+        return 'Range';
+      }
+
+      case 'CastExpr': {
+        this.inferExpr(expr.expression as ASTNodeDict);
+        return normalizeType(expr.target_type as string);
+      }
+
+      case 'TryPropagateExpr': {
+        const innerT = this.inferExpr(expr.expression as ASTNodeDict);
+        if (innerT.startsWith('Result[') && innerT.endsWith(']')) {
+          const inner = innerT.slice(7, -1);
+          const commaIdx = inner.indexOf(',');
+          return commaIdx >= 0 ? inner.slice(0, commaIdx).trim() : inner.trim();
+        }
+        if (innerT.startsWith('Option[') && innerT.endsWith(']')) {
+          return innerT.slice(7, -1).trim();
+        }
+        return 'Any';
       }
 
       case 'ListExpr': {
@@ -1444,7 +2080,8 @@ export class SemanticAnalyzer {
           if (!isTypeCompatible(firstType, et)) {
             throw this.error(
               `Inconsistent element types in list literal: '${firstType}' and '${et}'`,
-              elements[i]
+              elements[i],
+              'E203'
             );
           }
         }
@@ -1460,14 +2097,14 @@ export class SemanticAnalyzer {
         const opType = this.inferExpr(expr.operand as ASTNodeDict);
         if (expr.operator === 'not') {
           if (opType !== 'Bool' && opType !== 'Any') {
-            throw this.error(`Logical 'not' requires 'Bool' operand, got '${opType}'`, expr);
+            throw this.error(`Logical 'not' requires 'Bool' operand, got '${opType}'`, expr, 'E203');
           }
           return 'Bool';
         }
         if (isNumericType(opType) || opType === 'Tensor' || opType === 'Any') {
           return opType;
         }
-        throw this.error(`Unary operator '${expr.operator}' cannot be applied to '${opType}'`, expr);
+        throw this.error(`Unary operator '${expr.operator}' cannot be applied to '${opType}'`, expr, 'E203');
       }
 
       case 'BinaryExpr': {
@@ -1479,7 +2116,8 @@ export class SemanticAnalyzer {
           if ((leftT !== 'Bool' && leftT !== 'Any') || (rightT !== 'Bool' && rightT !== 'Any')) {
             throw this.error(
               `Logical operator '${op}' requires 'Bool' operands, got '${leftT}' and '${rightT}'`,
-              expr
+              expr,
+              'E203'
             );
           }
           return 'Bool';
@@ -1489,7 +2127,8 @@ export class SemanticAnalyzer {
           if (!isTypeCompatible(leftT, rightT) && !isTypeCompatible(rightT, leftT)) {
             throw this.error(
               `Cannot compare incompatible types '${leftT}' and '${rightT}' with '${op}'`,
-              expr
+              expr,
+              'E203'
             );
           }
           return 'Bool';
@@ -1497,19 +2136,23 @@ export class SemanticAnalyzer {
 
         if (['<', '<=', '>', '>='].includes(op)) {
           if (isNumericType(leftT) && isNumericType(rightT)) return 'Bool';
+          if (leftT === 'String' && rightT === 'String') return 'Bool';
           if (leftT === 'Any' || rightT === 'Any') return 'Bool';
           throw this.error(
             `Relational operator '${op}' requires numeric operands, got '${leftT}' and '${rightT}'`,
-            expr
+            expr,
+            'E203'
           );
         }
 
         if (op === '+') {
           if (leftT === 'String' && rightT === 'String') return 'String';
-          if ((leftT === 'String' || rightT === 'String') && leftT !== rightT) {
+          if ((leftT === 'String' || rightT === 'String') && leftT !== rightT && leftT !== 'Any' && rightT !== 'Any') {
             throw this.error(
-              `Cannot concatenate '${leftT}' and '${rightT}' directly; use str(...) for explicit conversion`,
-              expr
+              `Cannot concatenate '${leftT}' and '${rightT}' directly; use str(...) or 'as Text' for explicit conversion`,
+              expr,
+              'E203',
+              'Wrap non-text values with str(...) or (... as Text).'
             );
           }
         }
@@ -1519,7 +2162,7 @@ export class SemanticAnalyzer {
           if (INTEGER_TYPES.has(leftT) && INTEGER_TYPES.has(rightT)) return 'Int';
           if (isNumericType(leftT) && isNumericType(rightT)) return 'Float64';
           if (leftT === 'Any' || rightT === 'Any') return 'Any';
-          throw this.error(`Invalid operand types for '${op}': '${leftT}' and '${rightT}'`, expr);
+          throw this.error(`Invalid operand types for '${op}': '${leftT}' and '${rightT}'`, expr, 'E203');
         }
         return 'Any';
       }
@@ -1531,26 +2174,37 @@ export class SemanticAnalyzer {
           const fnName = callee.name as string;
           const fnSym = this.currentScope.resolve(fnName);
           if (!fnSym) {
-            throw this.error(`Undefined function or type '${fnName}'`, callee);
+            throw this.error(`Undefined function or type '${fnName}'`, callee, 'E202');
           }
           if (fnSym.kind === 'builtin') {
             for (const a of args) this.inferExpr(a.value);
             return fnSym.type;
           }
           if (fnSym.kind === 'function' || fnSym.kind === 'type') {
-            if (args.length !== fnSym.param_types.length) {
+            const minArity = fnSym.min_arity ?? fnSym.param_types.length;
+            const maxArity = fnSym.param_types.length;
+            if (args.length < minArity || args.length > maxArity) {
+              const expDesc = minArity === maxArity ? `${maxArity}` : `${minArity}..${maxArity}`;
               throw this.error(
-                `'${fnSym.name}' expects ${fnSym.param_types.length} argument(s), got ${args.length}`,
-                expr
+                `'${fnSym.name}' expects ${expDesc} argument(s), got ${args.length}`,
+                expr,
+                'E205'
               );
             }
+            const paramNames = fnSym.param_names || Object.keys(fnSym.fields);
             for (let i = 0; i < args.length; i++) {
               const actualT = this.inferExpr(args[i].value);
-              const expectedT = fnSym.param_types[i];
+              let paramIdx = i;
+              if (args[i].name && paramNames.length > 0) {
+                const foundIdx = paramNames.indexOf(args[i].name!);
+                if (foundIdx >= 0) paramIdx = foundIdx;
+              }
+              const expectedT = fnSym.param_types[paramIdx] ?? 'Any';
               if (!isTypeCompatible(expectedT, actualT)) {
                 throw this.error(
                   `Argument ${i + 1} of '${fnSym.name}' expects type '${expectedT}', got '${actualT}'`,
-                  args[i].value
+                  args[i].value,
+                  'E203'
                 );
               }
             }
@@ -1574,7 +2228,7 @@ export class SemanticAnalyzer {
         const typeSym = this.currentScope.resolve(objType);
         if (typeSym && typeSym.kind === 'type') {
           if (!(propName in typeSym.fields)) {
-            throw this.error(`Type '${objType}' has no field named '${propName}'`, expr);
+            throw this.error(`Type '${objType}' has no field named '${propName}'`, expr, 'E202');
           }
           return typeSym.fields[propName];
         }
@@ -1587,15 +2241,20 @@ export class SemanticAnalyzer {
       case 'IndexExpr': {
         const objType = this.inferExpr(expr.object as ASTNodeDict);
         const idxType = this.inferExpr(expr.index as ASTNodeDict);
+        if (objType.startsWith('Map')) {
+          return 'Any';
+        }
         if (!INTEGER_TYPES.has(idxType) && idxType !== 'Any') {
           throw this.error(
             `List/Tensor index must be 'Int', got '${idxType}'`,
-            expr.index as ASTNodeDict
+            expr.index as ASTNodeDict,
+            'E203'
           );
         }
         if (objType.startsWith('List[') && objType.endsWith(']')) {
           return objType.slice(5, -1);
         }
+        if (objType === 'String') return 'String';
         if (objType === 'Tensor') return 'Float64';
         return 'Any';
       }
@@ -1612,6 +2271,7 @@ export class OBIRGenerator {
   private tempCounter = 0;
   private labelCounter = 0;
   private instructions: OBIRInstruction[] = [];
+  private loopStack: Array<{ startLabel: string; endLabel: string }> = [];
 
   private newTemp(): string {
     this.tempCounter += 1;
@@ -1696,13 +2356,14 @@ export class OBIRGenerator {
       }
       case 'FnDecl': {
         const params = ((node.params as ASTNodeDict[]) || []).map(
-          (p) => `%${p.name}:${p.type_annotation}`
+          (p) => `%${p.name}:${p.type_annotation || 'Any'}`
         );
-        this.emit('LABEL', `fn.${node.name}(${params.join(', ')}) -> ${node.return_type}`);
+        const retType = (node.return_type as string) || 'Unit';
+        this.emit('LABEL', `fn.${node.name}(${params.join(', ')}) -> ${retType}`);
         for (const s of (node.body as ASTNodeDict[]) || []) {
           this.lowerStmt(s);
         }
-        this.emit('END_FN', null, [node.name as string], node.return_type as string);
+        this.emit('END_FN', null, [node.name as string], retType);
         break;
       }
       case 'VarDecl': {
@@ -1748,9 +2409,11 @@ export class OBIRGenerator {
         this.emit('ITER_INIT', `%${node.iterator_name}`, [iterReg], 'Int');
         this.emit('LABEL', loopStart);
         this.emit('ITER_NEXT_OR_JUMP', null, [`%${node.iterator_name}`, loopEnd]);
+        this.loopStack.push({ startLabel: loopStart, endLabel: loopEnd });
         for (const s of (node.body as ASTNodeDict[]) || []) {
           this.lowerStmt(s);
         }
+        this.loopStack.pop();
         this.emit('JUMP', null, [loopStart]);
         this.emit('LABEL', loopEnd);
         break;
@@ -1761,11 +2424,122 @@ export class OBIRGenerator {
         this.emit('LABEL', loopStart);
         const condReg = this.lowerExpr(node.condition as ASTNodeDict);
         this.emit('BRANCH_FALSE', null, [condReg, loopEnd]);
+        this.loopStack.push({ startLabel: loopStart, endLabel: loopEnd });
         for (const s of (node.body as ASTNodeDict[]) || []) {
           this.lowerStmt(s);
         }
+        this.loopStack.pop();
         this.emit('JUMP', null, [loopStart]);
         this.emit('LABEL', loopEnd);
+        break;
+      }
+      case 'LoopStmt': {
+        const loopStart = this.newLabel('loop_start');
+        const loopEnd = this.newLabel('loop_end');
+        if (node.count) {
+          const countReg = this.lowerExpr(node.count as ASTNodeDict);
+          const idxReg = this.newTemp();
+          this.emit('CONST_INT', idxReg, ['0'], 'Int');
+          this.emit('LABEL', loopStart);
+          const condReg = this.newTemp();
+          this.emit('CMP_LT', condReg, [idxReg, countReg], 'Bool');
+          this.emit('BRANCH_FALSE', null, [condReg, loopEnd]);
+          this.loopStack.push({ startLabel: loopStart, endLabel: loopEnd });
+          for (const s of (node.body as ASTNodeDict[]) || []) {
+            this.lowerStmt(s);
+          }
+          this.loopStack.pop();
+          const oneReg = this.newTemp();
+          this.emit('CONST_INT', oneReg, ['1'], 'Int');
+          this.emit('ADD', idxReg, [idxReg, oneReg], 'Int');
+          this.emit('JUMP', null, [loopStart]);
+          this.emit('LABEL', loopEnd);
+        } else {
+          this.emit('LABEL', loopStart);
+          this.loopStack.push({ startLabel: loopStart, endLabel: loopEnd });
+          for (const s of (node.body as ASTNodeDict[]) || []) {
+            this.lowerStmt(s);
+          }
+          this.loopStack.pop();
+          this.emit('JUMP', null, [loopStart]);
+          this.emit('LABEL', loopEnd);
+        }
+        break;
+      }
+      case 'BreakStmt': {
+        const top = this.loopStack[this.loopStack.length - 1];
+        if (top) this.emit('JUMP', null, [top.endLabel]);
+        break;
+      }
+      case 'ContinueStmt': {
+        const top = this.loopStack[this.loopStack.length - 1];
+        if (top) this.emit('JUMP', null, [top.startLabel]);
+        break;
+      }
+      case 'MatchStmt': {
+        const subjReg = this.lowerExpr(node.subject as ASTNodeDict);
+        const endLabel = this.newLabel('endmatch');
+        for (const arm of (node.arms as ASTNodeDict[]) || []) {
+          const nextArm = this.newLabel('match_next');
+          if (!arm.is_wildcard) {
+            const pats = (arm.patterns as ASTNodeDict[]) || [];
+            let matchReg = '';
+            for (const pat of pats) {
+              const patReg = this.lowerExpr(pat);
+              const eqReg = this.newTemp();
+              this.emit('CMP_EQ', eqReg, [subjReg, patReg], 'Bool');
+              if (!matchReg) {
+                matchReg = eqReg;
+              } else {
+                const orReg = this.newTemp();
+                this.emit('LOGIC_OR', orReg, [matchReg, eqReg], 'Bool');
+                matchReg = orReg;
+              }
+            }
+            if (matchReg) {
+              this.emit('BRANCH_FALSE', null, [matchReg, nextArm]);
+            }
+          }
+          for (const s of (arm.body as ASTNodeDict[]) || []) {
+            this.lowerStmt(s);
+          }
+          this.emit('JUMP', null, [endLabel]);
+          this.emit('LABEL', nextArm);
+        }
+        this.emit('LABEL', endLabel);
+        break;
+      }
+      case 'AttemptStmt': {
+        const rescueLabel = this.newLabel('rescue');
+        const ensureLabel = this.newLabel('ensure');
+        this.emit('TRY_BEGIN', null, [rescueLabel]);
+        for (const s of (node.try_body as ASTNodeDict[]) || []) {
+          this.lowerStmt(s);
+        }
+        this.emit('TRY_END');
+        this.emit('JUMP', null, [ensureLabel]);
+        this.emit('LABEL', rescueLabel);
+        if (node.rescue_body) {
+          if (node.rescue_var) {
+            const errReg = this.newTemp();
+            this.emit('LOAD_ERR', errReg, [], 'Error');
+            this.emit('LET_BIND', `%${node.rescue_var}`, [errReg], 'Error');
+          }
+          for (const s of (node.rescue_body as ASTNodeDict[]) || []) {
+            this.lowerStmt(s);
+          }
+        }
+        this.emit('LABEL', ensureLabel);
+        if (node.ensure_body) {
+          for (const s of (node.ensure_body as ASTNodeDict[]) || []) {
+            this.lowerStmt(s);
+          }
+        }
+        break;
+      }
+      case 'RaiseStmt': {
+        const valReg = this.lowerExpr(node.value as ASTNodeDict);
+        this.emit('RAISE', null, [valReg]);
         break;
       }
       case 'ReturnStmt': {
@@ -1802,6 +2576,26 @@ export class OBIRGenerator {
       }
       case 'IdentifierExpr':
         return `%${expr.name}`;
+      case 'RangeExpr': {
+        const startReg = this.lowerExpr(expr.start as ASTNodeDict);
+        const endReg = this.lowerExpr(expr.end as ASTNodeDict);
+        const reg = this.newTemp();
+        this.emit('RANGE', reg, [startReg, endReg, expr.inclusive ? 'inclusive' : 'exclusive'], 'Range');
+        return reg;
+      }
+      case 'CastExpr': {
+        const innerReg = this.lowerExpr(expr.expression as ASTNodeDict);
+        const reg = this.newTemp();
+        const target = expr.target_type as string;
+        this.emit('CAST', reg, [innerReg, target], target);
+        return reg;
+      }
+      case 'TryPropagateExpr': {
+        const innerReg = this.lowerExpr(expr.expression as ASTNodeDict);
+        const reg = this.newTemp();
+        this.emit('TRY_UNWRAP', reg, [innerReg]);
+        return reg;
+      }
       case 'UnaryExpr': {
         const opReg = this.lowerExpr(expr.operand as ASTNodeDict);
         const reg = this.newTemp();
@@ -1886,6 +2680,71 @@ class ReturnSignal {
   }
 }
 
+class BreakSignal {}
+class ContinueSignal {}
+
+export class ObstacleResult {
+  public ok: boolean;
+  public value: unknown;
+  public error: unknown;
+
+  constructor(ok: boolean, value: unknown, error: unknown = null) {
+    this.ok = ok;
+    this.value = value;
+    this.error = error;
+  }
+
+  public toString(): string {
+    return this.ok
+      ? `Ok(${formatObstacleValue(this.value)})`
+      : `Err(${formatObstacleValue(this.error)})`;
+  }
+}
+
+export class ObstacleOption {
+  public some: boolean;
+  public value: unknown;
+
+  constructor(some: boolean, value: unknown = null) {
+    this.some = some;
+    this.value = value;
+  }
+
+  public toString(): string {
+    return this.some ? `Some(${formatObstacleValue(this.value)})` : 'None';
+  }
+}
+
+export class ObstacleMap {
+  public entries: Map<string, unknown>;
+
+  constructor(entries?: Iterable<[string, unknown]>) {
+    this.entries = new Map<string, unknown>(entries);
+  }
+
+  public toString(): string {
+    const pairs: string[] = [];
+    for (const [k, v] of this.entries.entries()) {
+      pairs.push(`${k}: ${formatObstacleValue(v)}`);
+    }
+    return `{${pairs.join(', ')}}`;
+  }
+}
+
+export class ObstacleErrorValue {
+  public message: string;
+  public code: string;
+
+  constructor(message: string, code = 'E400') {
+    this.message = message;
+    this.code = code;
+  }
+
+  public toString(): string {
+    return `Error(${this.message})`;
+  }
+}
+
 export class ObstacleTensor {
   public data: number[];
 
@@ -1964,6 +2823,10 @@ export function formatObstacleValue(val: unknown): string {
   if (typeof val === 'boolean') return val ? 'true' : 'false';
   if (val instanceof ObstacleTensor) return val.toString();
   if (val instanceof ObstacleStructInstance) return val.toString();
+  if (val instanceof ObstacleResult) return val.toString();
+  if (val instanceof ObstacleOption) return val.toString();
+  if (val instanceof ObstacleMap) return val.toString();
+  if (val instanceof ObstacleErrorValue) return val.toString();
   if (Array.isArray(val)) {
     return '[' + val.map((v) => formatObstacleValue(v)).join(', ') + ']';
   }
@@ -1977,6 +2840,11 @@ class RuntimeEnv {
 
   constructor(parent: RuntimeEnv | null = null) {
     this.parent = parent;
+  }
+
+  public has(name: string): boolean {
+    if (this.values.has(name)) return true;
+    return this.parent ? this.parent.has(name) : false;
   }
 
   public define(name: string, val: unknown, mutable = false): void {
@@ -2007,7 +2875,7 @@ class RuntimeEnv {
       if (!this.mutability.get(name)) {
         throw new ObstacleCompilerException(
           'Runtime',
-          `Cannot reassign immutable variable '${name}' declared with 'let'`,
+          `Cannot reassign immutable variable '${name}' declared with 'let' or 'store'`,
           node.line,
           node.column,
           undefined,
@@ -2040,6 +2908,8 @@ export class Interpreter {
   private types = new Map<string, ASTNodeDict>();
   private stdout: string[] = [];
   private stepCount = 0;
+  private attemptDepth = 0;
+  private currentFnReturnType: string | null = null;
 
   private engineState: EngineRuntimeStateSnapshot = {
     worlds: {},
@@ -2276,7 +3146,12 @@ export class Interpreter {
 
       case 'VarDecl': {
         const val = this.evalExpr(node.initializer as ASTNodeDict, env);
-        env.define(node.name as string, val, Boolean(node.mutable));
+        const varName = node.name as string;
+        if (node.is_change_rebind && env.has(varName)) {
+          env.assign(varName, val, node, this.filename);
+        } else {
+          env.define(varName, val, Boolean(node.mutable));
+        }
         break;
       }
 
@@ -2303,6 +3178,8 @@ export class Interpreter {
           const idx = this.evalExpr(target.index as ASTNodeDict, env);
           if (Array.isArray(arr) && typeof idx === 'number') {
             arr[idx] = rhs;
+          } else if (arr instanceof ObstacleMap) {
+            arr.entries.set(String(idx), rhs);
           }
         }
         break;
@@ -2330,9 +3207,17 @@ export class Interpreter {
 
       case 'ForStmt': {
         const iterableVal = this.evalExpr(node.iterable as ASTNodeDict, env);
-        const items =
-          iterableVal instanceof ObstacleTensor ? iterableVal.data : (iterableVal as unknown[]);
-        if (!Array.isArray(items)) {
+        let items: unknown[] | null = null;
+        if (iterableVal instanceof ObstacleTensor) {
+          items = iterableVal.data;
+        } else if (Array.isArray(iterableVal)) {
+          items = iterableVal;
+        } else if (typeof iterableVal === 'string') {
+          items = Array.from(iterableVal);
+        } else if (iterableVal instanceof ObstacleMap) {
+          items = Array.from(iterableVal.entries.keys());
+        }
+        if (!items) {
           throw new ObstacleCompilerException(
             'Runtime',
             'For-loop target is not iterable',
@@ -2345,8 +3230,14 @@ export class Interpreter {
         for (const item of items) {
           const loopEnv = new RuntimeEnv(env);
           loopEnv.define(node.iterator_name as string, item, false);
-          for (const s of (node.body as ASTNodeDict[]) || []) {
-            this.execStmt(s, loopEnv);
+          try {
+            for (const s of (node.body as ASTNodeDict[]) || []) {
+              this.execStmt(s, loopEnv);
+            }
+          } catch (sig) {
+            if (sig instanceof BreakSignal) break;
+            if (sig instanceof ContinueSignal) continue;
+            throw sig;
           }
         }
         break;
@@ -2356,11 +3247,152 @@ export class Interpreter {
         while (Boolean(this.evalExpr(node.condition as ASTNodeDict, env))) {
           this.tick(node);
           const loopEnv = new RuntimeEnv(env);
-          for (const s of (node.body as ASTNodeDict[]) || []) {
-            this.execStmt(s, loopEnv);
+          try {
+            for (const s of (node.body as ASTNodeDict[]) || []) {
+              this.execStmt(s, loopEnv);
+            }
+          } catch (sig) {
+            if (sig instanceof BreakSignal) break;
+            if (sig instanceof ContinueSignal) continue;
+            throw sig;
           }
         }
         break;
+      }
+
+      case 'LoopStmt': {
+        if (node.count) {
+          const total = Math.max(0, Math.trunc(Number(this.evalExpr(node.count as ASTNodeDict, env))));
+          for (let i = 0; i < total; i++) {
+            this.tick(node);
+            const loopEnv = new RuntimeEnv(env);
+            try {
+              for (const s of (node.body as ASTNodeDict[]) || []) {
+                this.execStmt(s, loopEnv);
+              }
+            } catch (sig) {
+              if (sig instanceof BreakSignal) break;
+              if (sig instanceof ContinueSignal) continue;
+              throw sig;
+            }
+          }
+        } else {
+          while (true) {
+            this.tick(node);
+            const loopEnv = new RuntimeEnv(env);
+            try {
+              for (const s of (node.body as ASTNodeDict[]) || []) {
+                this.execStmt(s, loopEnv);
+              }
+            } catch (sig) {
+              if (sig instanceof BreakSignal) break;
+              if (sig instanceof ContinueSignal) continue;
+              throw sig;
+            }
+          }
+        }
+        break;
+      }
+
+      case 'BreakStmt':
+        throw new BreakSignal();
+
+      case 'ContinueStmt':
+        throw new ContinueSignal();
+
+      case 'MatchStmt': {
+        const subjectVal = this.evalExpr(node.subject as ASTNodeDict, env);
+        for (const arm of (node.arms as ASTNodeDict[]) || []) {
+          let matched = Boolean(arm.is_wildcard);
+          if (!matched) {
+            for (const pat of (arm.patterns as ASTNodeDict[]) || []) {
+              const patVal = this.evalExpr(pat, env);
+              if (patVal === subjectVal) {
+                matched = true;
+                break;
+              }
+            }
+          }
+          if (matched) {
+            const armEnv = new RuntimeEnv(env);
+            for (const s of (arm.body as ASTNodeDict[]) || []) {
+              this.execStmt(s, armEnv);
+            }
+            break;
+          }
+        }
+        break;
+      }
+
+      case 'AttemptStmt': {
+        this.attemptDepth += 1;
+        try {
+          const tryEnv = new RuntimeEnv(env);
+          for (const s of (node.try_body as ASTNodeDict[]) || []) {
+            this.execStmt(s, tryEnv);
+          }
+        } catch (err) {
+          if (
+            err instanceof ReturnSignal ||
+            err instanceof BreakSignal ||
+            err instanceof ContinueSignal
+          ) {
+            throw err;
+          }
+          if (node.rescue_body) {
+            const rescueEnv = new RuntimeEnv(env);
+            if (node.rescue_var) {
+              const errMsg =
+                err instanceof ObstacleCompilerException
+                  ? err.diagnostic.message
+                  : err instanceof Error
+                  ? err.message
+                  : String(err);
+              const errCode =
+                err instanceof ObstacleCompilerException && err.diagnostic.code
+                  ? err.diagnostic.code
+                  : 'E400';
+              rescueEnv.define(
+                node.rescue_var as string,
+                new ObstacleErrorValue(errMsg, errCode),
+                false
+              );
+            }
+            for (const s of (node.rescue_body as ASTNodeDict[]) || []) {
+              this.execStmt(s, rescueEnv);
+            }
+          } else {
+            throw err;
+          }
+        } finally {
+          this.attemptDepth -= 1;
+          if (node.ensure_body) {
+            const ensureEnv = new RuntimeEnv(env);
+            for (const s of (node.ensure_body as ASTNodeDict[]) || []) {
+              this.execStmt(s, ensureEnv);
+            }
+          }
+        }
+        break;
+      }
+
+      case 'RaiseStmt': {
+        const val = this.evalExpr(node.value as ASTNodeDict, env);
+        const msg =
+          val instanceof ObstacleErrorValue
+            ? val.message
+            : typeof val === 'string'
+            ? val
+            : formatObstacleValue(val);
+        throw new ObstacleCompilerException(
+          'Runtime',
+          msg,
+          node.line,
+          node.column,
+          undefined,
+          this.filename,
+          'E409'
+        );
       }
 
       case 'ReturnStmt': {
@@ -2384,6 +3416,98 @@ export class Interpreter {
 
       case 'IdentifierExpr':
         return env.get(expr.name as string, expr, this.filename);
+
+      case 'RangeExpr': {
+        const start = Math.trunc(Number(this.evalExpr(expr.start as ASTNodeDict, env)));
+        const end = Math.trunc(Number(this.evalExpr(expr.end as ASTNodeDict, env)));
+        const stop = expr.inclusive ? end + 1 : end;
+        const arr: number[] = [];
+        for (let i = start; i < stop; i++) {
+          arr.push(i);
+        }
+        return arr;
+      }
+
+      case 'CastExpr': {
+        const val = this.evalExpr(expr.expression as ASTNodeDict, env);
+        const target = normalizeType(expr.target_type as string);
+        if (target === 'String') return formatObstacleValue(val);
+        if (INTEGER_TYPES.has(target)) {
+          const n = typeof val === 'boolean' ? (val ? 1 : 0) : Math.trunc(Number(val));
+          if (Number.isNaN(n)) {
+            throw new ObstacleCompilerException(
+              'Runtime',
+              `Cannot convert '${formatObstacleValue(val)}' to ${target}`,
+              expr.line,
+              expr.column,
+              undefined,
+              this.filename,
+              'E405'
+            );
+          }
+          return n;
+        }
+        if (FLOAT_TYPES.has(target)) {
+          const n = typeof val === 'boolean' ? (val ? 1.0 : 0.0) : Number(val);
+          if (Number.isNaN(n)) {
+            throw new ObstacleCompilerException(
+              'Runtime',
+              `Cannot convert '${formatObstacleValue(val)}' to ${target}`,
+              expr.line,
+              expr.column,
+              undefined,
+              this.filename,
+              'E405'
+            );
+          }
+          return n;
+        }
+        if (target === 'Bool') return Boolean(val);
+        return val;
+      }
+
+      case 'TryPropagateExpr': {
+        const val = this.evalExpr(expr.expression as ASTNodeDict, env);
+        if (val instanceof ObstacleResult) {
+          if (val.ok) return val.value;
+          if (
+            this.attemptDepth === 0 &&
+            this.currentFnReturnType &&
+            this.currentFnReturnType.startsWith('Result')
+          ) {
+            throw new ReturnSignal(val);
+          }
+          throw new ObstacleCompilerException(
+            'Runtime',
+            formatObstacleValue(val.error),
+            expr.line,
+            expr.column,
+            undefined,
+            this.filename,
+            'E408'
+          );
+        }
+        if (val instanceof ObstacleOption) {
+          if (val.some) return val.value;
+          if (
+            this.attemptDepth === 0 &&
+            this.currentFnReturnType &&
+            this.currentFnReturnType.startsWith('Option')
+          ) {
+            throw new ReturnSignal(val);
+          }
+          throw new ObstacleCompilerException(
+            'Runtime',
+            'Tried to unwrap None value with ?',
+            expr.line,
+            expr.column,
+            undefined,
+            this.filename,
+            'E408'
+          );
+        }
+        return val;
+      }
 
       case 'ListExpr':
         return ((expr.elements as ASTNodeDict[]) || []).map((e) => this.evalExpr(e, env));
@@ -2426,6 +3550,19 @@ export class Interpreter {
         if (obj instanceof ObstacleStructInstance) {
           if (prop in obj.fields) return obj.fields[prop];
         }
+        if (obj instanceof ObstacleErrorValue) {
+          if (prop === 'message') return obj.message;
+          if (prop === 'code') return obj.code;
+        }
+        if (obj instanceof ObstacleResult) {
+          if (prop === 'ok') return obj.ok;
+          if (prop === 'value') return obj.value;
+          if (prop === 'error') return obj.error;
+        }
+        if (obj instanceof ObstacleOption) {
+          if (prop === 'some') return obj.some;
+          if (prop === 'value') return obj.value;
+        }
         if (obj instanceof ObstacleTensor) {
           if (prop === 'shape') return obj.shape;
           if (prop === 'size') return obj.size;
@@ -2444,9 +3581,36 @@ export class Interpreter {
       case 'IndexExpr': {
         const obj = this.evalExpr(expr.object as ASTNodeDict, env);
         const idx = this.evalExpr(expr.index as ASTNodeDict, env);
+        if (obj instanceof ObstacleMap) {
+          const key = String(idx);
+          if (!obj.entries.has(key)) {
+            throw new ObstacleCompilerException(
+              'Runtime',
+              `Key '${key}' not found in Map`,
+              expr.line,
+              expr.column,
+              undefined,
+              this.filename
+            );
+          }
+          return obj.entries.get(key);
+        }
+        if (typeof obj === 'string' && typeof idx === 'number') {
+          const normIdx = idx < 0 ? obj.length + idx : idx;
+          if (normIdx >= 0 && normIdx < obj.length) return obj[normIdx];
+          throw new ObstacleCompilerException(
+            'Runtime',
+            `Index ${idx} out of bounds for Text length ${obj.length}`,
+            expr.line,
+            expr.column,
+            undefined,
+            this.filename
+          );
+        }
         const list = obj instanceof ObstacleTensor ? obj.data : obj;
         if (Array.isArray(list) && typeof idx === 'number') {
-          if (idx >= 0 && idx < list.length) return list[idx];
+          const normIdx = idx < 0 ? list.length + idx : idx;
+          if (normIdx >= 0 && normIdx < list.length) return list[normIdx];
           throw new ObstacleCompilerException(
             'Runtime',
             `Index ${idx} out of bounds for length ${list.length}`,
@@ -2570,7 +3734,7 @@ export class Interpreter {
     const args = (expr.args as Array<{ name: string | null; value: ASTNodeDict }>) || [];
     const argVals = args.map((a) => this.evalExpr(a.value, env));
 
-    if (name === 'print') {
+    if (name === 'print' || name === 'show') {
       this.stdout.push(argVals.map((v) => formatObstacleValue(v)).join(' '));
       return null;
     }
@@ -2587,14 +3751,37 @@ export class Interpreter {
     if (name === 'len') {
       const target = argVals[0];
       if (target instanceof ObstacleTensor) return target.data.length;
+      if (target instanceof ObstacleMap) return target.entries.size;
       if (Array.isArray(target) || typeof target === 'string') return target.length;
       return 0;
     }
     if (name === 'str' || name === 'to_str') return formatObstacleValue(argVals[0]);
     if (name === 'int') return Math.trunc(Number(argVals[0]));
     if (name === 'float') return Number(argVals[0]);
+    if (name === 'bool') return Boolean(argVals[0]);
+    if (name === 'typeof') {
+      const v = argVals[0];
+      if (v === null || v === undefined) return 'Unit';
+      if (typeof v === 'boolean') return 'Bool';
+      if (typeof v === 'number') return Number.isInteger(v) ? 'Int' : 'Float64';
+      if (typeof v === 'string') return 'Text';
+      if (Array.isArray(v)) return 'List';
+      if (v instanceof ObstacleMap) return 'Map';
+      if (v instanceof ObstacleTensor) return 'Tensor';
+      if (v instanceof ObstacleResult) return 'Result';
+      if (v instanceof ObstacleOption) return 'Option';
+      if (v instanceof ObstacleErrorValue) return 'Error';
+      if (v instanceof ObstacleStructInstance) return v.typeName;
+      return 'Any';
+    }
     if (name === 'abs') return Math.abs(Number(argVals[0]));
     if (name === 'sqrt') return Math.sqrt(Number(argVals[0]));
+    if (name === 'pow') return Math.pow(Number(argVals[0]), Number(argVals[1]));
+    if (name === 'floor') return Math.floor(Number(argVals[0]));
+    if (name === 'ceil') return Math.ceil(Number(argVals[0]));
+    if (name === 'round') return Math.round(Number(argVals[0]));
+    if (name === 'log') return Math.log(Number(argVals[0]));
+    if (name === 'pi') return Math.PI;
     if (name === 'sin') return Number(Math.sin(Number(argVals[0])).toFixed(6));
     if (name === 'cos') return Number(Math.cos(Number(argVals[0])).toFixed(6));
     if (name === 'lerp') {
@@ -2617,14 +3804,224 @@ export class Interpreter {
       return arr.reduce((a, b) => a + b, 0);
     }
     if (name === 'min') {
+      if (argVals.length >= 2) return Math.min(...argVals.map(Number));
       const arr =
         argVals[0] instanceof ObstacleTensor ? argVals[0].data : (argVals[0] as number[]);
       return Math.min(...arr);
     }
     if (name === 'max') {
+      if (argVals.length >= 2) return Math.max(...argVals.map(Number));
       const arr =
         argVals[0] instanceof ObstacleTensor ? argVals[0].data : (argVals[0] as number[]);
       return Math.max(...arr);
+    }
+
+    // Result, Option & Assertions (Generation 2)
+    if (name === 'Ok') return new ObstacleResult(true, argVals[0], null);
+    if (name === 'Err') return new ObstacleResult(false, null, argVals[0]);
+    if (name === 'Some') return new ObstacleOption(true, argVals[0]);
+    if (name === 'None') return new ObstacleOption(false, null);
+    if (name === 'is_ok') return argVals[0] instanceof ObstacleResult && argVals[0].ok;
+    if (name === 'is_err') return argVals[0] instanceof ObstacleResult && !argVals[0].ok;
+    if (name === 'is_some') return argVals[0] instanceof ObstacleOption && argVals[0].some;
+    if (name === 'is_none') return argVals[0] instanceof ObstacleOption && !argVals[0].some;
+    if (name === 'unwrap') {
+      const v = argVals[0];
+      if (v instanceof ObstacleResult) {
+        if (v.ok) return v.value;
+        throw new ObstacleCompilerException(
+          'Runtime',
+          `unwrap() called on Err(${formatObstacleValue(v.error)})`,
+          expr.line,
+          expr.column,
+          undefined,
+          this.filename,
+          'E408'
+        );
+      }
+      if (v instanceof ObstacleOption) {
+        if (v.some) return v.value;
+        throw new ObstacleCompilerException(
+          'Runtime',
+          'unwrap() called on None',
+          expr.line,
+          expr.column,
+          undefined,
+          this.filename,
+          'E408'
+        );
+      }
+      return v;
+    }
+    if (name === 'unwrap_or') {
+      const v = argVals[0];
+      const fallback = argVals[1];
+      if (v instanceof ObstacleResult) return v.ok ? v.value : fallback;
+      if (v instanceof ObstacleOption) return v.some ? v.value : fallback;
+      return v ?? fallback;
+    }
+    if (name === 'assert_eq') {
+      const actual = argVals[0];
+      const expected = argVals[1];
+      const same =
+        actual === expected || formatObstacleValue(actual) === formatObstacleValue(expected);
+      if (!same) {
+        const msg =
+          argVals.length >= 3
+            ? String(argVals[2])
+            : `Assertion failed: expected ${formatObstacleValue(expected)}, got ${formatObstacleValue(actual)}`;
+        throw new ObstacleCompilerException(
+          'Runtime',
+          msg,
+          expr.line,
+          expr.column,
+          undefined,
+          this.filename,
+          'E410'
+        );
+      }
+      return null;
+    }
+    if (name === 'assert_true') {
+      if (!Boolean(argVals[0])) {
+        const msg = argVals.length >= 2 ? String(argVals[1]) : 'Assertion failed: condition was false';
+        throw new ObstacleCompilerException(
+          'Runtime',
+          msg,
+          expr.line,
+          expr.column,
+          undefined,
+          this.filename,
+          'E410'
+        );
+      }
+      return null;
+    }
+
+    // Text Standard Library
+    if (name === 'text_upper') return String(argVals[0] ?? '').toUpperCase();
+    if (name === 'text_lower') return String(argVals[0] ?? '').toLowerCase();
+    if (name === 'text_trim') return String(argVals[0] ?? '').trim();
+    if (name === 'text_split') return String(argVals[0] ?? '').split(String(argVals[1] ?? ' '));
+    if (name === 'text_join') {
+      const parts = Array.isArray(argVals[0]) ? argVals[0].map((x) => formatObstacleValue(x)) : [];
+      return parts.join(String(argVals[1] ?? ''));
+    }
+    if (name === 'text_contains') return String(argVals[0] ?? '').includes(String(argVals[1] ?? ''));
+    if (name === 'text_replace') {
+      return String(argVals[0] ?? '').split(String(argVals[1] ?? '')).join(String(argVals[2] ?? ''));
+    }
+    if (name === 'text_starts_with') return String(argVals[0] ?? '').startsWith(String(argVals[1] ?? ''));
+    if (name === 'text_ends_with') return String(argVals[0] ?? '').endsWith(String(argVals[1] ?? ''));
+    if (name === 'text_slice') {
+      return String(argVals[0] ?? '').slice(Number(argVals[1] ?? 0), Number(argVals[2]));
+    }
+
+    // Collections (List & Map) Standard Library
+    if (name === 'list_push') {
+      const xs = argVals[0];
+      if (Array.isArray(xs)) {
+        xs.push(argVals[1]);
+        return xs;
+      }
+      return [argVals[1]];
+    }
+    if (name === 'list_pop') {
+      const xs = argVals[0];
+      if (!Array.isArray(xs) || xs.length === 0) {
+        throw new ObstacleCompilerException(
+          'Runtime',
+          'list_pop() called on empty list',
+          expr.line,
+          expr.column,
+          undefined,
+          this.filename
+        );
+      }
+      return xs.pop();
+    }
+    if (name === 'list_slice') {
+      const xs = Array.isArray(argVals[0]) ? argVals[0] : [];
+      return xs.slice(Number(argVals[1] ?? 0), Number(argVals[2]));
+    }
+    if (name === 'list_contains') {
+      const xs = Array.isArray(argVals[0]) ? argVals[0] : [];
+      return xs.includes(argVals[1]);
+    }
+    if (name === 'list_reverse') {
+      const xs = Array.isArray(argVals[0]) ? [...argVals[0]] : [];
+      return xs.reverse();
+    }
+    if (name === 'list_sort') {
+      const xs = Array.isArray(argVals[0]) ? [...argVals[0]] : [];
+      return xs.sort((a, b) => {
+        if (typeof a === 'number' && typeof b === 'number') return a - b;
+        return String(a).localeCompare(String(b));
+      });
+    }
+    if (name === 'map_new') return new ObstacleMap();
+    if (name === 'map_set') {
+      const m = argVals[0] instanceof ObstacleMap ? argVals[0] : new ObstacleMap();
+      m.entries.set(String(argVals[1]), argVals[2]);
+      return m;
+    }
+    if (name === 'map_get') {
+      const m = argVals[0];
+      const key = String(argVals[1]);
+      if (m instanceof ObstacleMap && m.entries.has(key)) {
+        return m.entries.get(key);
+      }
+      return argVals.length >= 3 ? argVals[2] : new ObstacleOption(false, null);
+    }
+    if (name === 'map_has') {
+      return argVals[0] instanceof ObstacleMap && argVals[0].entries.has(String(argVals[1]));
+    }
+    if (name === 'map_remove') {
+      return argVals[0] instanceof ObstacleMap ? argVals[0].entries.delete(String(argVals[1])) : false;
+    }
+    if (name === 'map_keys') {
+      return argVals[0] instanceof ObstacleMap ? Array.from(argVals[0].entries.keys()) : [];
+    }
+    if (name === 'map_values') {
+      return argVals[0] instanceof ObstacleMap ? Array.from(argVals[0].entries.values()) : [];
+    }
+
+    // JSON Standard Library
+    if (name === 'json_stringify') {
+      const toPlain = (v: unknown): unknown => {
+        if (v instanceof ObstacleMap) {
+          const obj: Record<string, unknown> = {};
+          for (const [k, val] of v.entries.entries()) obj[k] = toPlain(val);
+          return obj;
+        }
+        if (v instanceof ObstacleStructInstance) {
+          const obj: Record<string, unknown> = {};
+          for (const [k, val] of Object.entries(v.fields)) obj[k] = toPlain(val);
+          return obj;
+        }
+        if (v instanceof ObstacleTensor) return v.data;
+        if (Array.isArray(v)) return v.map(toPlain);
+        return v;
+      };
+      return JSON.stringify(toPlain(argVals[0]));
+    }
+    if (name === 'json_parse') {
+      const fromPlain = (v: unknown): unknown => {
+        if (Array.isArray(v)) return v.map(fromPlain);
+        if (v && typeof v === 'object') {
+          const m = new ObstacleMap();
+          for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+            m.entries.set(k, fromPlain(val));
+          }
+          return m;
+        }
+        return v;
+      };
+      try {
+        return new ObstacleResult(true, fromPlain(JSON.parse(String(argVals[0] ?? ''))), null);
+      } catch (e) {
+        return new ObstacleResult(false, null, e instanceof Error ? e.message : String(e));
+      }
     }
 
     // 3D Math Builtins
@@ -3136,9 +4533,33 @@ export class Interpreter {
       const fnDecl = this.functions.get(name)!;
       const params = (fnDecl.params as ASTNodeDict[]) || [];
       const fnEnv = new RuntimeEnv(this.globalEnv);
-      params.forEach((p, idx) => {
-        fnEnv.define(p.name as string, argVals[idx], false);
-      });
+      const boundNames = new Set<string>();
+      let posIdx = 0;
+      for (let i = 0; i < args.length; i++) {
+        const argSpec = args[i];
+        if (argSpec.name) {
+          fnEnv.define(argSpec.name, argVals[i], false);
+          boundNames.add(argSpec.name);
+        } else if (posIdx < params.length) {
+          const pName = params[posIdx].name as string;
+          fnEnv.define(pName, argVals[i], false);
+          boundNames.add(pName);
+          posIdx += 1;
+        }
+      }
+      for (const p of params) {
+        const pName = p.name as string;
+        if (!boundNames.has(pName)) {
+          if (p.default_value) {
+            const defVal = this.evalExpr(p.default_value as ASTNodeDict, this.globalEnv);
+            fnEnv.define(pName, defVal, false);
+          } else {
+            fnEnv.define(pName, null, false);
+          }
+        }
+      }
+      const prevFnRet = this.currentFnReturnType;
+      this.currentFnReturnType = (fnDecl.return_type as string) || null;
       try {
         for (const s of (fnDecl.body as ASTNodeDict[]) || []) {
           this.execStmt(s, fnEnv);
@@ -3148,6 +4569,8 @@ export class Interpreter {
           return sig.value;
         }
         throw sig;
+      } finally {
+        this.currentFnReturnType = prevFnRet;
       }
       return null;
     }

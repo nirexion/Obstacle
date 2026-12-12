@@ -364,6 +364,169 @@ show("STDLIB_OK")
         self.assertIn("15", proc_repl.stdout)
         self.assertIn("y = 15", proc_repl.stdout)
 
+    def test_formatter_generation2_idempotency_and_semantic_invariance(self) -> None:
+        from compiler.formatter.formatter import ObstacleFormatter, check_formatted
+
+        formatter = ObstacleFormatter()
+        for fpath in sorted(TUTORIAL_DIR.glob("*.obs")):
+            src = fpath.read_text(encoding="utf-8")
+            formatted_once = formatter.format(src, filename=fpath.name, verify_semantics=True)
+            is_idempotent, formatted_twice = check_formatted(formatted_once, filename=fpath.name)
+            self.assertTrue(is_idempotent, f"Formatter not idempotent on {fpath.name}")
+            self.assertEqual(formatted_once, formatted_twice)
+
+        messy_gen2 = (
+            'seal LIMIT=10\n'
+            'action greet( name:Text,prefix:Text="Hi" )->Text:\n'
+            '    when len(name)>0:\n'
+            '        return prefix+" "+name\n'
+            '    otherwise:\n'
+            '        return "Guest"\n'
+            'change total=0\n'
+            'for i in 1..=3:\n'
+            '    change total+=i\n'
+            'match total:\n'
+            '    6 => show(greet("Ada"))\n'
+            '    _ => show("other")\n'
+            'attempt:\n'
+            '    raise "demo"\n'
+            'rescue err:\n'
+            '    show(err.message)\n'
+            'ensure:\n'
+            '    show("done")\n'
+        )
+        fmt1 = formatter.format(messy_gen2, filename="messy_gen2.obs", verify_semantics=True)
+        fmt2 = formatter.format(fmt1, filename="messy_gen2.obs", verify_semantics=True)
+        self.assertEqual(fmt1, fmt2)
+
+    def test_static_linter_rules_and_cli(self) -> None:
+        from compiler.linter import lint_source
+
+        # All 6 beginner tutorial files should pass with 0 lint warnings
+        for fpath in sorted(TUTORIAL_DIR.glob("*.obs")):
+            src = fpath.read_text(encoding="utf-8")
+            warnings = lint_source(src, filename=fpath.name)
+            self.assertEqual(warnings, [], f"Unexpected lint warnings in {fpath.name}: {warnings}")
+
+        # Trigger W101 (unused), W102 (never mutated), W103 (unreachable), W104 (shadow), W105 (self-cmp), W106 (const cond)
+        lint_sample = """
+action demo(x: Int) -> Int:
+    store unused_var = 10
+    change never_changed = 20
+    when true:
+        store never_changed = 99
+        show(never_changed)
+    when x == x:
+        return x + never_changed
+        show("unreachable")
+    return x + never_changed
+"""
+        warnings = lint_source(lint_sample, filename="lint_demo.obs")
+        codes = {w.code for w in warnings}
+        for expected_code in ("W101", "W102", "W103", "W104", "W105", "W106"):
+            self.assertIn(expected_code, codes, f"Missing expected lint code {expected_code}; got {warnings}")
+
+        # Verify `obs lint --json --strict` CLI integration
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_file = Path(tmp) / "warn.obs"
+            bad_file.write_text("action check():\n    store unused_val = 42\n", encoding="utf-8")
+            proc_strict = _run_cli(["lint", str(bad_file), "--strict", "--json"])
+            self.assertEqual(proc_strict.returncode, 1)
+            payload = json.loads(proc_strict.stdout)
+            self.assertEqual(payload["warning_count"], 1)
+            self.assertEqual(payload["warnings"][0]["code"], "W101")
+
+    def test_obir_debugger_generation2_opcodes_and_rescue_unwinding(self) -> None:
+        from compiler.ir.obir import OBIRGenerator
+        from compiler.lexer.lexer import Lexer
+        from compiler.parser.parser import Parser
+        from compiler.semantic.analyzer import SemanticAnalyzer
+        from runtime.debugger import OBIRDebugger
+
+        src = """
+action greet(name: Text, prefix: Text = "Hi") -> Text:
+    return prefix + " " + name
+
+change total: Int = 0
+for n in 1..=4:
+    change total += n
+
+attempt:
+    raise "debug_boom"
+rescue err:
+    show("rescued:" + err.message)
+ensure:
+    show("sum:" + (total as Text) + "|" + greet("Ada"))
+"""
+        tokens = Lexer(src, filename="dbg_gen2.obs").tokenize()
+        ast = Parser(tokens, source=src, filename="dbg_gen2.obs").parse()
+        SemanticAnalyzer(source=src, filename="dbg_gen2.obs").analyze(ast)
+        obir = OBIRGenerator().generate(ast)
+
+        dbg = OBIRDebugger(obir, source=src, filename="dbg_gen2.obs")
+        res = dbg.continue_execution()
+        self.assertEqual(res.reason, "halted")
+        self.assertEqual(dbg.stdout, ["rescued:debug_boom", "sum:10|Hi Ada"])
+
+    def test_lsp_generation2_completions_hover_and_diagnostics(self) -> None:
+        from lsp.server import ObstacleLanguageServer
+
+        server = ObstacleLanguageServer()
+        uri = "file:///tmp/gen2_lsp.obs"
+        src = """action add_one(n: Int = 1) -> Int:
+    attempt:
+        return n + 1
+    rescue err:
+        show(err.message)
+        return 0
+
+store ans = add_one()
+show(ans)
+"""
+        server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": uri, "version": 1, "text": src}},
+            }
+        )
+        # No diagnostics on valid Gen 2 source
+        self.assertEqual(server.documents[uri].diagnostics, [])
+
+        # Completion includes Gen 2 keywords and stdlib builtins
+        comp_resp = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 0}},
+            }
+        )
+        labels = {item["label"] for item in comp_resp["result"]["items"]}
+        for expected in ("store", "change", "seal", "action", "when", "attempt", "show", "json_parse", "map_new"):
+            self.assertIn(expected, labels)
+
+        # Hover on `store` and `ans` and `add_one`
+        hover_fn = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/hover",
+                "params": {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 14}},
+            }
+        )
+        self.assertIn("action add_one", hover_fn["result"]["contents"]["value"])
+
+        hover_var = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/hover",
+                "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 6}},
+            }
+        )
+        self.assertIn("store ans: Int", hover_var["result"]["contents"]["value"])
+
 
 if __name__ == "__main__":
     unittest.main()

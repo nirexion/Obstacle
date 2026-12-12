@@ -2,7 +2,7 @@
 AST-backed canonical source code formatter for the OBSTACLE language (`obs fmt`).
 
 Features:
-  - Reuses the existing OBSTACLE Lexer and Parser.
+  - Reuses the existing OBSTACLE Lexer and Parser (v0.1 + Generation 2 v1.0 syntax).
   - Enforces 4-space indentation, canonical operator spacing, and blank-line grouping.
   - Preserves standalone and inline `#` comments.
   - Preserves operator precedence via precedence-aware parenthesization.
@@ -18,8 +18,13 @@ from compiler.lexer.lexer import Lexer
 from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
+    AttemptStmt,
     BinaryExpr,
+    BreakStmt,
     CallExpr,
+    CastExpr,
+    ContinueStmt,
+    EngineDecl,
     ExprStmt,
     FnDecl,
     ForStmt,
@@ -29,14 +34,17 @@ from compiler.parser.ast_nodes import (
     IndexExpr,
     ListExpr,
     LiteralExpr,
+    LoopStmt,
+    MatchStmt,
     MemberExpr,
     Program,
+    RaiseStmt,
+    RangeExpr,
     ReturnStmt,
     TensorExpr,
+    TryPropagateExpr,
     TypeDecl,
-    EngineDecl,
     UnaryExpr,
-
     VarDecl,
     WhileStmt,
 )
@@ -53,12 +61,15 @@ OPERATOR_PRECEDENCE: Dict[str, int] = {
     "<=": 4,
     ">": 4,
     ">=": 4,
+    "..": 4,
+    "..=": 4,
     "+": 5,
     "-": 5,
     "*": 6,
     "/": 6,
     "%": 6,
     "@": 6,
+    "as": 6,
     "**": 7,
 }
 
@@ -78,11 +89,9 @@ class ObstacleFormatter:
         self.indent_unit = " " * indent_size
 
     def format(self, source: str, filename: str = "<input>", verify_semantics: bool = True) -> str:
-        # 1. Lex and parse with the real compiler pipeline (raises LexerError/ParseError on broken syntax)
         tokens = Lexer(source, filename=filename).tokenize()
         program = Parser(tokens, source=source, filename=filename).parse()
 
-        # 2. Extract standalone comments and inline trailing comments by 1-indexed line number
         standalone_comments, inline_comments = self._extract_comments(source)
         emitted_comment_lines: set[int] = set()
 
@@ -101,7 +110,6 @@ class ObstacleFormatter:
                 return f"{line_text}  {inline_comments[source_line]}"
             return line_text
 
-        # Module header
         if program.module_decl:
             m = program.module_decl
             emit_preceding_comments(m.line, 0)
@@ -109,13 +117,11 @@ class ObstacleFormatter:
             if program.statements:
                 out_lines.append("")
 
-        # Format top-level statements with logical blank-line grouping
         stmts = program.statements
         for idx, stmt in enumerate(stmts):
             emit_preceding_comments(stmt.line, 0)
             if idx > 0:
                 prev = stmts[idx - 1]
-                # Separate top-level functions/types or transitions from imports with a blank line
                 if isinstance(stmt, (FnDecl, TypeDecl)) or isinstance(prev, (FnDecl, TypeDecl)):
                     if out_lines and out_lines[-1] != "":
                         out_lines.append("")
@@ -131,13 +137,11 @@ class ObstacleFormatter:
                 attach_inline=attach_inline,
             )
 
-        # Emit any trailing standalone comments at the end of the file
         for c_line in sorted(standalone_comments.keys()):
             if c_line not in emitted_comment_lines:
                 emitted_comment_lines.add(c_line)
                 out_lines.append(standalone_comments[c_line])
 
-        # Collapse multiple consecutive blank lines into at most one blank line
         normalized_lines: List[str] = []
         for line in out_lines:
             stripped = line.rstrip()
@@ -169,15 +173,18 @@ class ObstacleFormatter:
         emit_preceding_comments(node.line, indent_level)
 
         if isinstance(node, ImportDecl):
+            default_alias = node.module_path.split(".")[-1].replace(".obs", "")
+            alias_part = f" as {node.alias}" if node.alias and node.alias != default_alias else ""
             if node.module_path.endswith(".obs") or "/" in node.module_path:
-                line = f'{prefix}import "{node.module_path}"'
+                line = f'{prefix}import "{node.module_path}"{alias_part}'
             else:
-                line = f"{prefix}import {node.module_path}"
+                line = f"{prefix}import {node.module_path}{alias_part}"
             out_lines.append(attach_inline(line, node.line))
             return
 
         if isinstance(node, TypeDecl):
-            out_lines.append(attach_inline(f"{prefix}type {node.name}:", node.line))
+            gen_part = f"<{', '.join(node.generic_params)}>" if node.generic_params else ""
+            out_lines.append(attach_inline(f"{prefix}type {node.name}{gen_part}:", node.line))
             field_prefix = self.indent_unit * (indent_level + 1)
             for f in node.fields:
                 emit_preceding_comments(f.line, indent_level + 1)
@@ -201,10 +208,19 @@ class ObstacleFormatter:
                     out_lines.append(attach_inline(f"{prop_prefix}{p.name}: {val_str}", p.line))
             return
 
-
         if isinstance(node, FnDecl):
-            params_str = ", ".join(f"{p.name}: {p.type_annotation}" for p in node.params)
-            header = f"{prefix}fn {node.name}({params_str}) -> {node.return_type}:"
+            param_parts: List[str] = []
+            for p in node.params:
+                p_str = f"{p.name}: {p.type_annotation}"
+                if p.default_value is not None:
+                    p_str += f" = {self._format_expr(p.default_value)}"
+                param_parts.append(p_str)
+            params_str = ", ".join(param_parts)
+            gen_part = f"<{', '.join(node.generic_params)}>" if node.generic_params else ""
+            if node.return_type_explicit:
+                header = f"{prefix}fn {node.name}{gen_part}({params_str}) -> {node.return_type}:"
+            else:
+                header = f"{prefix}action {node.name}{gen_part}({params_str}):"
             out_lines.append(attach_inline(header, node.line))
             for body_stmt in node.body:
                 self._format_stmt(
@@ -217,7 +233,12 @@ class ObstacleFormatter:
             return
 
         if isinstance(node, VarDecl):
-            kw = "mut" if node.mutable else "let"
+            if node.is_const:
+                kw = "seal"
+            elif node.is_change:
+                kw = "change"
+            else:
+                kw = "mut" if node.mutable else "let"
             type_part = f": {node.type_annotation}" if node.type_annotation else ""
             init_str = self._format_expr(node.initializer)
             line = f"{prefix}{kw} {node.name}{type_part} = {init_str}"
@@ -283,6 +304,99 @@ class ObstacleFormatter:
                 )
             return
 
+        if isinstance(node, LoopStmt):
+            if node.count_expr is not None:
+                cnt_str = self._format_expr(node.count_expr)
+                out_lines.append(attach_inline(f"{prefix}loop {cnt_str}:", node.line))
+            else:
+                out_lines.append(attach_inline(f"{prefix}loop:", node.line))
+            for s in node.body:
+                self._format_stmt(
+                    s,
+                    indent_level + 1,
+                    out_lines,
+                    emit_preceding_comments,
+                    attach_inline,
+                )
+            return
+
+        if isinstance(node, BreakStmt):
+            out_lines.append(attach_inline(f"{prefix}break", node.line))
+            return
+
+        if isinstance(node, ContinueStmt):
+            out_lines.append(attach_inline(f"{prefix}continue", node.line))
+            return
+
+        if isinstance(node, MatchStmt):
+            subj_str = self._format_expr(node.subject)
+            out_lines.append(attach_inline(f"{prefix}match {subj_str}:", node.line))
+            arm_prefix = self.indent_unit * (indent_level + 1)
+            for arm in node.arms:
+                emit_preceding_comments(arm.line, indent_level + 1)
+                pat_str = "_" if arm.pattern is None else self._format_expr(arm.pattern)
+                if len(arm.body) == 1 and isinstance(
+                    arm.body[0], (ExprStmt, ReturnStmt, BreakStmt, ContinueStmt, RaiseStmt, AssignStmt)
+                ):
+                    inline_lines: List[str] = []
+                    self._format_stmt(
+                        arm.body[0],
+                        indent_level=0,
+                        out_lines=inline_lines,
+                        emit_preceding_comments=lambda _l, _i: None,
+                        attach_inline=lambda txt, _l: txt,
+                    )
+                    out_lines.append(attach_inline(f"{arm_prefix}{pat_str} => {inline_lines[0]}", arm.line))
+                else:
+                    out_lines.append(attach_inline(f"{arm_prefix}{pat_str} =>", arm.line))
+                    for s in arm.body:
+                        self._format_stmt(
+                            s,
+                            indent_level + 2,
+                            out_lines,
+                            emit_preceding_comments,
+                            attach_inline,
+                        )
+            return
+
+        if isinstance(node, AttemptStmt):
+            out_lines.append(attach_inline(f"{prefix}attempt:", node.line))
+            for s in node.try_body:
+                self._format_stmt(
+                    s,
+                    indent_level + 1,
+                    out_lines,
+                    emit_preceding_comments,
+                    attach_inline,
+                )
+            if node.rescue_body is not None:
+                rescue_hdr = f"{prefix}rescue {node.rescue_var}:" if node.rescue_var else f"{prefix}rescue:"
+                out_lines.append(rescue_hdr)
+                for s in node.rescue_body:
+                    self._format_stmt(
+                        s,
+                        indent_level + 1,
+                        out_lines,
+                        emit_preceding_comments,
+                        attach_inline,
+                    )
+            if node.ensure_body is not None:
+                out_lines.append(f"{prefix}ensure:")
+                for s in node.ensure_body:
+                    self._format_stmt(
+                        s,
+                        indent_level + 1,
+                        out_lines,
+                        emit_preceding_comments,
+                        attach_inline,
+                    )
+            return
+
+        if isinstance(node, RaiseStmt):
+            msg_str = self._format_expr(node.message_expr)
+            out_lines.append(attach_inline(f"{prefix}raise {msg_str}", node.line))
+            return
+
         if isinstance(node, ReturnStmt):
             if node.value is None:
                 out_lines.append(attach_inline(f"{prefix}return", node.line))
@@ -319,6 +433,22 @@ class ObstacleFormatter:
         if isinstance(expr, TensorExpr):
             inner = self._format_expr(expr.data_expr)
             return f"tensor({inner})"
+
+        if isinstance(expr, RangeExpr):
+            op = "..=" if expr.inclusive else ".."
+            left_s = self._format_expr(expr.start, parent_prec=5)
+            right_s = self._format_expr(expr.end, parent_prec=5)
+            res = f"{left_s}{op}{right_s}"
+            return f"({res})" if parent_prec > 4 else res
+
+        if isinstance(expr, CastExpr):
+            inner = self._format_expr(expr.expr, parent_prec=7)
+            res = f"{inner} as {expr.target_type}"
+            return f"({res})" if parent_prec > 6 else res
+
+        if isinstance(expr, TryPropagateExpr):
+            inner = self._format_expr(expr.expr, parent_prec=9)
+            return f"{inner}?"
 
         if isinstance(expr, UnaryExpr):
             unary_prec = 8
@@ -382,7 +512,6 @@ class ObstacleFormatter:
                 standalone[idx] = "# " + stripped[1:].strip() if stripped[1:].strip() else "#"
                 continue
 
-            # Find `#` outside string literals
             in_quote: Optional[str] = None
             escaped = False
             comment_pos: Optional[int] = None
