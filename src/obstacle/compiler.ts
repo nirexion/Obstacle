@@ -134,8 +134,43 @@ export class Parser {
     while (!this.isAtEnd()) {
       this.skipNewlines();
       if (this.isAtEnd()) break;
-      statements.push(this.parseTopLevelStmt());
+      const stmt = this.parseTopLevelStmt();
+      if (stmt) statements.push(stmt);
       this.skipNewlines();
+    }
+
+    // Auto-invoke zero-required-parameter `action main()` / `fn main()` if not explicitly called at top-level
+    const mainFn = statements.find((s) => {
+      if (s.kind !== 'FnDecl' || s.name !== 'main') return false;
+      const params = (s.params as ASTNodeDict[]) || [];
+      return params.every((p) => p.default_value !== null && p.default_value !== undefined);
+    });
+    if (mainFn) {
+      const hasExplicitMain = statements.some((s) => {
+        if (s.kind !== 'ExprStmt') return false;
+        const e = s.expression as ASTNodeDict | undefined;
+        const callee = e?.callee as ASTNodeDict | undefined;
+        return e?.kind === 'CallExpr' && callee?.kind === 'IdentifierExpr' && callee.name === 'main';
+      });
+      if (!hasExplicitMain) {
+        statements.push({
+          kind: 'ExprStmt',
+          expression: {
+            kind: 'CallExpr',
+            callee: {
+              kind: 'IdentifierExpr',
+              name: 'main',
+              line: mainFn.line,
+              column: mainFn.column,
+            },
+            args: [],
+            line: mainFn.line,
+            column: mainFn.column,
+          },
+          line: mainFn.line,
+          column: mainFn.column,
+        });
+      }
     }
 
     return {
@@ -147,18 +182,45 @@ export class Parser {
     };
   }
 
-  private parseTopLevelStmt(): ASTNodeDict {
+  private parseTopLevelStmt(): ASTNodeDict | null {
     if (this.check(TokenType.IMPORT)) return this.parseImportDecl();
     if (this.check(TokenType.FN, TokenType.ACTION)) return this.parseFnDecl();
     if (this.check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA)) return this.parseTypeDecl();
     if (
       this.check(TokenType.IDENTIFIER) &&
-      ['world', 'agent', 'npc'].includes(this.current().lexeme) &&
+      ['interface', 'implement'].includes(this.current().lexeme) &&
+      (this.peek().type === TokenType.IDENTIFIER || this.peek().type === TokenType.TYPE_IDENTIFIER)
+    ) {
+      this.skipV1InterfaceOrImplBlock();
+      return null;
+    }
+    if (
+      this.check(TokenType.IDENTIFIER) &&
+      ['world', 'agent', 'npc', 'network', 'entity', 'scene', 'system'].includes(this.current().lexeme) &&
       (this.peek().type === TokenType.IDENTIFIER || this.peek().type === TokenType.TYPE_IDENTIFIER)
     ) {
       return this.parseEngineDecl();
     }
     return this.parseStatement();
+  }
+
+  private skipV1InterfaceOrImplBlock(): void {
+    while (!this.check(TokenType.NEWLINE, TokenType.EOF)) {
+      this.advance();
+    }
+    this.skipNewlines();
+    if (this.match(TokenType.INDENT)) {
+      let depth = 1;
+      while (depth > 0 && !this.isAtEnd()) {
+        if (this.match(TokenType.INDENT)) {
+          depth += 1;
+        } else if (this.match(TokenType.DEDENT)) {
+          depth -= 1;
+        } else {
+          this.advance();
+        }
+      }
+    }
   }
 
   private parseImportDecl(): ASTNodeDict {
@@ -189,7 +251,7 @@ export class Parser {
 
   private parseEngineDecl(): ASTNodeDict {
     const kwTok = this.advance();
-    const declKind = kwTok.lexeme as 'world' | 'agent' | 'npc';
+    const declKind = kwTok.lexeme;
     const nameTok = this.expectIdentOrType(`Expected name after '${declKind}'`);
     const props: ASTNodeDict[] = [];
     let useBraces = true;
@@ -219,21 +281,7 @@ export class Parser {
       this.expect(TokenType.NEWLINE, `Expected newline after '${declKind}' header`);
       this.skipNewlines();
       this.expect(TokenType.INDENT, `Expected indented properties inside '${declKind}' block`);
-      this.skipNewlines();
-      while (!this.check(TokenType.DEDENT, TokenType.EOF)) {
-        const keyTok = this.expectIdentOrType(`Expected property key inside '${declKind}' block`);
-        this.expect(TokenType.COLON, `Expected ':' after property '${keyTok.lexeme}'`);
-        const valExpr = this.parseEnginePropertyValue();
-        this.expectStatementEnd(`Expected newline after property '${keyTok.lexeme}'`);
-        props.push({
-          kind: 'EnginePropDecl',
-          key: keyTok.lexeme,
-          value: valExpr,
-          line: keyTok.line,
-          column: keyTok.column,
-        });
-        this.skipNewlines();
-      }
+      this.parseIndentedEngineProps('', props);
       this.expect(TokenType.DEDENT, `Expected end of indented '${declKind}' block`);
     } else {
       const tok = this.current();
@@ -258,6 +306,119 @@ export class Parser {
     };
   }
 
+  private parseIndentedEngineProps(prefix: string, props: ASTNodeDict[]): void {
+    this.skipNewlines();
+    let itemIdx = 0;
+    while (!this.check(TokenType.DEDENT, TokenType.EOF)) {
+      const keyTok = this.current();
+      if (this.check(TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER)) {
+        this.advance();
+        const keyName = keyTok.lexeme;
+        if (this.check(TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER)) {
+          const secondTok = this.advance();
+          if (this.match(TokenType.COLON)) {
+            const nestedPrefix = `${prefix}${keyName}.${secondTok.lexeme}.`;
+            if (this.check(TokenType.NEWLINE)) {
+              this.skipNewlines();
+              if (this.match(TokenType.INDENT)) {
+                this.parseIndentedEngineProps(nestedPrefix, props);
+                this.expect(TokenType.DEDENT, 'Expected end of nested engine sub-block');
+              }
+            } else {
+              const valExpr = this.parseEnginePropertyValue();
+              this.expectStatementEnd('Expected newline after engine property');
+              props.push({
+                kind: 'EnginePropDecl',
+                key: `${prefix}${keyName}.${secondTok.lexeme}`,
+                value: valExpr,
+                line: keyTok.line,
+                column: keyTok.column,
+              });
+            }
+          } else {
+            const parts: string[] = [secondTok.lexeme];
+            while (!this.check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF)) {
+              parts.push(this.advance().lexeme);
+            }
+            this.expectStatementEnd('Expected newline after engine directive');
+            props.push({
+              kind: 'EnginePropDecl',
+              key: `${prefix}${keyName}_${itemIdx++}`,
+              value: {
+                kind: 'LiteralExpr',
+                value: parts.join(' '),
+                literal_type: 'String',
+                line: keyTok.line,
+                column: keyTok.column,
+              },
+              line: keyTok.line,
+              column: keyTok.column,
+            });
+          }
+        } else if (this.match(TokenType.COLON)) {
+          if (this.check(TokenType.NEWLINE)) {
+            this.skipNewlines();
+            if (this.match(TokenType.INDENT)) {
+              this.parseIndentedEngineProps(`${prefix}${keyName}.`, props);
+              this.expect(TokenType.DEDENT, 'Expected end of nested engine sub-block');
+            }
+          } else {
+            const valExpr = this.parseEnginePropertyValue();
+            this.expectStatementEnd(`Expected newline after property '${keyName}'`);
+            props.push({
+              kind: 'EnginePropDecl',
+              key: `${prefix}${keyName}`,
+              value: valExpr,
+              line: keyTok.line,
+              column: keyTok.column,
+            });
+          }
+        } else {
+          const parts: string[] = [keyName];
+          while (!this.check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF)) {
+            parts.push(this.advance().lexeme);
+          }
+          this.expectStatementEnd('Expected newline inside engine block');
+          props.push({
+            kind: 'EnginePropDecl',
+            key: prefix ? prefix.replace(/\.$/, '') : `item_${itemIdx++}`,
+            value: {
+              kind: 'LiteralExpr',
+              value: parts.join(''),
+              literal_type: 'String',
+              line: keyTok.line,
+              column: keyTok.column,
+            },
+            line: keyTok.line,
+            column: keyTok.column,
+          });
+        }
+      } else {
+        const parts: string[] = [];
+        while (!this.check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF)) {
+          parts.push(this.advance().lexeme);
+        }
+        this.expectStatementEnd('Expected newline inside engine block');
+        if (parts.length > 0) {
+          props.push({
+            kind: 'EnginePropDecl',
+            key: `${prefix}item_${itemIdx++}`,
+            value: {
+              kind: 'LiteralExpr',
+              value: parts.join(' '),
+              literal_type: 'String',
+              line: keyTok.line,
+              column: keyTok.column,
+            },
+            line: keyTok.line,
+            column: keyTok.column,
+          });
+        }
+      }
+      this.skipNewlines();
+    }
+  }
+
   private parseEnginePropertyValue(): ASTNodeDict {
     const tok = this.current();
     if (this.check(TokenType.LBRACKET)) {
@@ -278,16 +439,36 @@ export class Parser {
         column: tok.column,
       };
     }
-    if (
-      (this.check(TokenType.IDENTIFIER) || this.check(TokenType.TYPE_IDENTIFIER)) &&
-      this.peek().type !== TokenType.LPAREN &&
-      this.peek().type !== TokenType.DOT &&
-      this.peek().type !== TokenType.LBRACKET
-    ) {
+    if (this.check(TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER)) {
       const identTok = this.advance();
+      let valStr = identTok.lexeme;
+      if (this.check(TokenType.LT)) {
+        let depth = 0;
+        while (!this.check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF)) {
+          const t = this.advance();
+          valStr += t.lexeme;
+          if (t.type === TokenType.LT) depth += 1;
+          else if (t.type === TokenType.GT) {
+            depth -= 1;
+            if (depth <= 0) break;
+          }
+        }
+      }
+      if (this.check(TokenType.LPAREN)) {
+        let depth = 0;
+        while (!this.check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF)) {
+          const t = this.advance();
+          valStr += t.lexeme;
+          if (t.type === TokenType.LPAREN) depth += 1;
+          else if (t.type === TokenType.RPAREN) {
+            depth -= 1;
+            if (depth <= 0) break;
+          }
+        }
+      }
       return {
         kind: 'LiteralExpr',
-        value: identTok.lexeme,
+        value: valStr,
         literal_type: 'String',
         line: identTok.line,
         column: identTok.column,
@@ -457,6 +638,21 @@ export class Parser {
     if (this.check(TokenType.RETURN)) return this.parseReturnStmt();
     if (this.check(TokenType.FN, TokenType.ACTION)) return this.parseFnDecl();
     if (this.check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA)) return this.parseTypeDecl();
+    if (
+      this.check(TokenType.IDENTIFIER) &&
+      this.current().lexeme === 'release' &&
+      (this.peek().type === TokenType.IDENTIFIER || this.peek().type === TokenType.TYPE_IDENTIFIER)
+    ) {
+      const relTok = this.advance();
+      const targetExpr = this.parseExpression();
+      this.expectStatementEnd("Expected newline after 'release' statement");
+      return {
+        kind: 'ExprStmt',
+        expression: targetExpr,
+        line: relTok.line,
+        column: relTok.column,
+      };
+    }
     return this.parseAssignmentOrExprStmt();
   }
 
@@ -1035,12 +1231,62 @@ export class Parser {
         column: op.column,
       };
     }
+    if (
+      this.check(TokenType.IDENTIFIER) &&
+      ['borrow', 'own', 'share'].includes(this.current().lexeme) &&
+      [TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER, TokenType.LPAREN, TokenType.STRING_LITERAL].includes(
+        this.peek().type
+      )
+    ) {
+      this.advance();
+      return this.parseUnary();
+    }
     return this.parsePostfix();
+  }
+
+  private hasGenericCallArgs(): boolean {
+    if (!this.check(TokenType.LT)) return false;
+    let depth = 0;
+    let idx = this.pos;
+    while (idx < this.tokens.length) {
+      const t = this.tokens[idx];
+      if (t.type === TokenType.LT) {
+        depth += 1;
+      } else if (t.type === TokenType.GT) {
+        depth -= 1;
+        if (depth === 0) {
+          return idx + 1 < this.tokens.length && this.tokens[idx + 1].type === TokenType.LPAREN;
+        }
+      } else if (
+        ![
+          TokenType.IDENTIFIER,
+          TokenType.TYPE_IDENTIFIER,
+          TokenType.COMMA,
+          TokenType.LBRACKET,
+          TokenType.RBRACKET,
+        ].includes(t.type)
+      ) {
+        return false;
+      }
+      idx += 1;
+    }
+    return false;
   }
 
   private parsePostfix(): ASTNodeDict {
     let expr = this.parsePrimary();
     while (true) {
+      if (expr.kind === 'IdentifierExpr' && this.hasGenericCallArgs()) {
+        let depth = 0;
+        while (!this.isAtEnd()) {
+          const t = this.advance();
+          if (t.type === TokenType.LT) depth += 1;
+          else if (t.type === TokenType.GT) {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+        }
+      }
       if (this.match(TokenType.LPAREN)) {
         const args: Array<{ name: string | null; value: ASTNodeDict }> = [];
         if (!this.check(TokenType.RPAREN)) {
@@ -1536,7 +1782,7 @@ export class SemanticAnalyzer {
 
       case 'EngineDecl': {
         const name = node.name as string;
-        const declKind = node.decl_kind as 'world' | 'agent' | 'npc';
+        const declKind = node.decl_kind as string;
         if (this.currentScope.resolveLocal(name)) {
           throw this.error(`Duplicate ${declKind} declaration '${name}'`, node);
         }
@@ -1544,6 +1790,10 @@ export class SemanticAnalyzer {
           world: 'World',
           agent: 'Agent',
           npc: 'NPC',
+          network: 'Network',
+          entity: 'Entity',
+          scene: 'Scene',
+          system: 'System',
         };
         const engineType = typeMap[declKind] || 'World';
         const props = (node.properties as ASTNodeDict[]) || [];
@@ -3038,7 +3288,7 @@ export class Interpreter {
         break;
 
       case 'EngineDecl': {
-        const declKind = node.decl_kind as 'world' | 'agent' | 'npc';
+        const declKind = node.decl_kind as string;
         const name = node.name as string;
         const props = (node.properties as ASTNodeDict[]) || [];
         const fields: Record<string, unknown> = { name };
@@ -3111,7 +3361,7 @@ export class Interpreter {
               : `Rejected unsafe control mode '${controlMode}'`,
           });
           env.define(name, new ObstacleStructInstance('Agent', agentEntry), true);
-        } else {
+        } else if (declKind === 'npc') {
           const npcEntry = {
             name,
             observe: String(fields.observe ?? 'world'),
@@ -3131,6 +3381,9 @@ export class Interpreter {
             reason: `Bound perception=${npcEntry.observe}, plan=${npcEntry.plan}, act=${npcEntry.act}`,
           });
           env.define(name, new ObstacleStructInstance('NPC', npcEntry), true);
+        } else {
+          const typeTitle = declKind.charAt(0).toUpperCase() + declKind.slice(1);
+          env.define(name, new ObstacleStructInstance(typeTitle, { name, kind: declKind, ...fields }), true);
         }
         this.updateChecksum();
         break;

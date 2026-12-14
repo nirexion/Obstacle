@@ -23,8 +23,8 @@ obs new my_app
 obs run my_app/src/main.obs
 
 # Run the verified beginner curriculum
-obs run examples/tutorial/01_hello_and_variables.obs
-obs run examples/tutorial/06_capstone_task_tracker.obs
+obs run examples/tutorial/01_hello.obs
+obs run examples/tutorial/06_collections_and_errors.obs
 ```
 
 ---

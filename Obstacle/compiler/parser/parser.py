@@ -122,8 +122,44 @@ class Parser:
             self._skip_newlines()
             if self._is_at_end():
                 break
-            statements.append(self._parse_top_level_stmt())
+            stmt = self._parse_top_level_stmt()
+            if stmt is not None:
+                statements.append(stmt)
             self._skip_newlines()
+
+        # If a zero-parameter `action main()` / `fn main()` is declared with no explicit top-level `main()` call,
+        # auto-invoke it (matches v1.0 Rust native entry-point semantics without double-calling explicit `main()`).
+        main_fn = next(
+            (
+                s
+                for s in statements
+                if isinstance(s, FnDecl)
+                and s.name == "main"
+                and all(p.default_value is not None for p in s.params)
+            ),
+            None,
+        )
+        if main_fn is not None:
+            has_explicit_main_call = any(
+                isinstance(s, ExprStmt)
+                and isinstance(s.expression, CallExpr)
+                and isinstance(s.expression.callee, IdentifierExpr)
+                and s.expression.callee.name == "main"
+                for s in statements
+            )
+            if not has_explicit_main_call:
+                statements.append(
+                    ExprStmt(
+                        line=main_fn.line,
+                        column=main_fn.column,
+                        expression=CallExpr(
+                            line=main_fn.line,
+                            column=main_fn.column,
+                            callee=IdentifierExpr(line=main_fn.line, column=main_fn.column, name="main"),
+                            args=[],
+                        ),
+                    )
+                )
 
         return Program(line=1, column=1, module_decl=module_decl, statements=statements)
 
@@ -152,7 +188,7 @@ class Parser:
         tok = self._current()
         raise self._error(f"{message} (got {tok.type.value} '{tok.lexeme}')", tok)
 
-    def _parse_top_level_stmt(self) -> ASTNode:
+    def _parse_top_level_stmt(self) -> Optional[ASTNode]:
         if self._check(TokenType.IMPORT):
             return self._parse_import_decl()
         if self._check(TokenType.FN, TokenType.ACTION):
@@ -161,11 +197,33 @@ class Parser:
             return self._parse_type_decl()
         if (
             self._check(TokenType.IDENTIFIER)
-            and self._current().lexeme in ("world", "agent", "npc")
+            and self._current().lexeme in ("interface", "implement")
+            and self._peek().type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER)
+        ):
+            self._skip_v1_interface_or_impl_block()
+            return None
+        if (
+            self._check(TokenType.IDENTIFIER)
+            and self._current().lexeme in ("world", "agent", "npc", "network", "entity", "scene", "system")
             and self._peek().type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER)
         ):
             return self._parse_engine_decl()
         return self._parse_statement()
+
+    def _skip_v1_interface_or_impl_block(self) -> None:
+        # Consume header line up to ':' and newline, then consume balanced INDENT..DEDENT block
+        while not self._check(TokenType.NEWLINE, TokenType.EOF):
+            self._advance()
+        self._skip_newlines()
+        if self._match(TokenType.INDENT):
+            depth = 1
+            while depth > 0 and not self._is_at_end():
+                if self._match(TokenType.INDENT):
+                    depth += 1
+                elif self._match(TokenType.DEDENT):
+                    depth -= 1
+                else:
+                    self._advance()
 
     def _parse_engine_decl(self) -> EngineDecl:
         kw_tok = self._advance()
@@ -205,23 +263,7 @@ class Parser:
             self._expect(TokenType.NEWLINE, f"Expected newline after {decl_kind} header")
             self._skip_newlines()
             self._expect(TokenType.INDENT, f"Expected indented properties inside {decl_kind} '{name_tok.lexeme}'")
-            self._skip_newlines()
-            while not self._check(TokenType.DEDENT, TokenType.EOF):
-                prop_tok = self._expect_identifier_or_type(
-                    f"Expected property name inside {decl_kind} '{name_tok.lexeme}'"
-                )
-                self._expect(TokenType.COLON, f"Expected ':' after property '{prop_tok.lexeme}'")
-                prop_val = self._parse_engine_property_value()
-                self._expect_statement_end(f"Expected newline after property '{prop_tok.lexeme}'")
-                properties.append(
-                    EnginePropDecl(
-                        name=prop_tok.lexeme,
-                        value=prop_val,
-                        line=prop_tok.line,
-                        column=prop_tok.column,
-                    )
-                )
-                self._skip_newlines()
+            self._parse_indented_engine_props(prefix="", properties=properties)
             self._expect(TokenType.DEDENT, f"Expected end of indented {decl_kind} block")
 
         return EngineDecl(
@@ -232,6 +274,118 @@ class Parser:
             properties=properties,
             use_braces=use_braces,
         )
+
+    def _parse_indented_engine_props(self, prefix: str, properties: List[EnginePropDecl]) -> None:
+        self._skip_newlines()
+        item_idx = 0
+        while not self._check(TokenType.DEDENT, TokenType.EOF):
+            prop_tok = self._current()
+            if self._check(TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER):
+                self._advance()
+                key_name = prop_tok.lexeme
+                # Handle `component Transform:` or `scene MainScene` or `allow document_analysis`
+                if self._check(TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER):
+                    second_tok = self._advance()
+                    if self._match(TokenType.COLON):
+                        nested_prefix = f"{prefix}{key_name}.{second_tok.lexeme}."
+                        if self._check(TokenType.NEWLINE):
+                            self._skip_newlines()
+                            if self._match(TokenType.INDENT):
+                                self._parse_indented_engine_props(nested_prefix, properties)
+                                self._expect(TokenType.DEDENT, "Expected end of nested engine sub-block")
+                        else:
+                            val = self._parse_engine_property_value()
+                            self._expect_statement_end("Expected newline after engine property")
+                            properties.append(
+                                EnginePropDecl(
+                                    name=f"{prefix}{key_name}.{second_tok.lexeme}",
+                                    value=val,
+                                    line=prop_tok.line,
+                                    column=prop_tok.column,
+                                )
+                            )
+                    else:
+                        # Directive form: e.g. `allow document_analysis`, `scene MainScene`
+                        rest = [second_tok.lexeme]
+                        while not self._check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF):
+                            rest.append(self._advance().lexeme)
+                        self._expect_statement_end("Expected newline after engine directive")
+                        full_key = f"{prefix}{key_name}_{item_idx}" if prefix else f"{key_name}_{item_idx}"
+                        item_idx += 1
+                        properties.append(
+                            EnginePropDecl(
+                                name=full_key,
+                                value=LiteralExpr(
+                                    line=prop_tok.line,
+                                    column=prop_tok.column,
+                                    value=" ".join(rest),
+                                    literal_type="String",
+                                ),
+                                line=prop_tok.line,
+                                column=prop_tok.column,
+                            )
+                        )
+                elif self._match(TokenType.COLON):
+                    if self._check(TokenType.NEWLINE):
+                        self._skip_newlines()
+                        if self._match(TokenType.INDENT):
+                            self._parse_indented_engine_props(f"{prefix}{key_name}.", properties)
+                            self._expect(TokenType.DEDENT, "Expected end of nested engine sub-block")
+                    else:
+                        prop_val = self._parse_engine_property_value()
+                        self._expect_statement_end(f"Expected newline after property '{key_name}'")
+                        properties.append(
+                            EnginePropDecl(
+                                name=f"{prefix}{key_name}",
+                                value=prop_val,
+                                line=prop_tok.line,
+                                column=prop_tok.column,
+                            )
+                        )
+                else:
+                    # Expression/call line inside block, e.g. `research("Artificial intelligence")`
+                    parts = [key_name]
+                    while not self._check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF):
+                        parts.append(self._advance().lexeme)
+                    self._expect_statement_end("Expected newline inside engine block")
+                    full_key = prefix.rstrip(".") if prefix else f"item_{item_idx}"
+                    item_idx += 1
+                    properties.append(
+                        EnginePropDecl(
+                            name=full_key,
+                            value=LiteralExpr(
+                                line=prop_tok.line,
+                                column=prop_tok.column,
+                                value="".join(parts),
+                                literal_type="String",
+                            ),
+                            line=prop_tok.line,
+                            column=prop_tok.column,
+                        )
+                    )
+            else:
+                # Consume any other line inside nested sub-block cleanly
+                parts = []
+                while not self._check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF):
+                    parts.append(self._advance().lexeme)
+                self._expect_statement_end("Expected newline inside engine block")
+                if parts:
+                    full_key = f"{prefix}item_{item_idx}"
+                    item_idx += 1
+                    properties.append(
+                        EnginePropDecl(
+                            name=full_key,
+                            value=LiteralExpr(
+                                line=prop_tok.line,
+                                column=prop_tok.column,
+                                value=" ".join(parts),
+                                literal_type="String",
+                            ),
+                            line=prop_tok.line,
+                            column=prop_tok.column,
+                        )
+                    )
+            self._skip_newlines()
 
     def _parse_engine_property_value(self) -> ASTNode:
         tok = self._current()
@@ -261,7 +415,31 @@ class Parser:
             return ListExpr(line=tok.line, column=tok.column, elements=elements)
         if self._check(TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER):
             id_tok = self._advance()
-            return LiteralExpr(line=id_tok.line, column=id_tok.column, value=id_tok.lexeme, literal_type="String")
+            val_str = id_tok.lexeme
+            # Capture optional generic type args `<...>` and/or constructor args `(...)` inside engine specs
+            if self._check(TokenType.LT):
+                depth = 0
+                while not self._check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF):
+                    t = self._advance()
+                    val_str += t.lexeme
+                    if t.type == TokenType.LT:
+                        depth += 1
+                    elif t.type == TokenType.GT:
+                        depth -= 1
+                        if depth <= 0:
+                            break
+            if self._check(TokenType.LPAREN):
+                depth = 0
+                while not self._check(TokenType.NEWLINE, TokenType.DEDENT, TokenType.EOF):
+                    t = self._advance()
+                    val_str += t.lexeme
+                    if t.type == TokenType.LPAREN:
+                        depth += 1
+                    elif t.type == TokenType.RPAREN:
+                        depth -= 1
+                        if depth <= 0:
+                            break
+            return LiteralExpr(line=id_tok.line, column=id_tok.column, value=val_str, literal_type="String")
         return self._parse_expression()
 
     def _parse_import_decl(self) -> ImportDecl:
@@ -472,6 +650,15 @@ class Parser:
             return self._parse_fn_decl()
         if self._check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA):
             return self._parse_type_decl()
+        if (
+            self._check(TokenType.IDENTIFIER)
+            and self._current().lexeme == "release"
+            and self._peek().type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER)
+        ):
+            rel_tok = self._advance()
+            target_expr = self._parse_expression()
+            self._expect_statement_end("Expected newline after 'release' statement")
+            return ExprStmt(line=rel_tok.line, column=rel_tok.column, expression=target_expr)
         return self._parse_assignment_or_expr_stmt()
 
     def _parse_var_decl(self) -> ASTNode:
@@ -845,11 +1032,47 @@ class Parser:
             op = self._advance()
             operand = self._parse_unary()
             return UnaryExpr(line=op.line, column=op.column, operator=op.lexeme, operand=operand)
+        if (
+            self._check(TokenType.IDENTIFIER)
+            and self._current().lexeme in ("borrow", "own", "share")
+            and self._peek().type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER, TokenType.LPAREN, TokenType.STRING_LITERAL)
+        ):
+            self._advance()
+            return self._parse_unary()
         return self._parse_postfix()
+
+    def _has_generic_call_args(self) -> bool:
+        if not self._check(TokenType.LT):
+            return False
+        depth = 0
+        idx = self.pos
+        while idx < len(self.tokens):
+            t = self.tokens[idx]
+            if t.type == TokenType.LT:
+                depth += 1
+            elif t.type == TokenType.GT:
+                depth -= 1
+                if depth == 0:
+                    return idx + 1 < len(self.tokens) and self.tokens[idx + 1].type == TokenType.LPAREN
+            elif t.type not in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER, TokenType.COMMA, TokenType.LBRACKET, TokenType.RBRACKET):
+                return False
+            idx += 1
+        return False
 
     def _parse_postfix(self) -> ASTNode:
         expr = self._parse_primary()
         while True:
+            if isinstance(expr, IdentifierExpr) and self._has_generic_call_args():
+                # Consume generic type arguments `<T, U>` before `(`
+                depth = 0
+                while not self._is_at_end():
+                    t = self._advance()
+                    if t.type == TokenType.LT:
+                        depth += 1
+                    elif t.type == TokenType.GT:
+                        depth -= 1
+                        if depth == 0:
+                            break
             if self._match(TokenType.LPAREN):
                 args: List[CallArg] = []
                 self._skip_newlines()

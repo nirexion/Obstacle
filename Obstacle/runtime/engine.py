@@ -214,8 +214,16 @@ def execute_engine_builtin(
     Returns `(handled: bool, result: Any)`.
     """
 
-    # --- Internal Declaration Constructors (`world`, `agent`, `npc`) ---
-    if name in ("__obs_declare_world", "__obs_declare_agent", "__obs_declare_npc"):
+    # --- Internal Declaration Constructors (`world`, `agent`, `npc`, `network`, `entity`, `scene`, `system`) ---
+    if name in (
+        "__obs_declare_world",
+        "__obs_declare_agent",
+        "__obs_declare_npc",
+        "__obs_declare_network",
+        "__obs_declare_entity",
+        "__obs_declare_scene",
+        "__obs_declare_system",
+    ):
         decl_kind = name.replace("__obs_declare_", "")
         inst_name = str(arg_vals[0]) if arg_vals else "Unnamed"
         props: Dict[str, Any] = {}
@@ -294,6 +302,11 @@ def execute_engine_builtin(
             inst = struct_factory("NPC", fields)
             state.npcs[inst_name] = inst
             return True, inst
+
+        type_title = decl_kind.capitalize()
+        fields = {"name": inst_name, "kind": decl_kind, "status": "initialized"}
+        fields.update(props)
+        return True, struct_factory(type_title, fields)
 
     # --- 1. Generation 1 Math Library ---
     if name == "vec2":

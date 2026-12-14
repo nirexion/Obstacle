@@ -70,8 +70,8 @@ obs run hello_world/src/main.obs
 Or run any of the verified tutorial programs immediately:
 
 ```bash
-obs run Obstacle/examples/tutorial/01_hello_and_variables.obs
-obs run Obstacle/examples/tutorial/06_capstone_task_tracker.obs
+obs run Obstacle/examples/tutorial/01_hello.obs
+obs run Obstacle/examples/tutorial/06_collections_and_errors.obs
 ```
 
 ### 4. Launch the Offline Web IDE (VS Code–Style Workbench)
