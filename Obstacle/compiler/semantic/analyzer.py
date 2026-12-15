@@ -8,6 +8,7 @@ from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
     AttemptStmt,
+    AwaitExpr,
     BinaryExpr,
     BreakStmt,
     CallExpr,
@@ -25,10 +26,13 @@ from compiler.parser.ast_nodes import (
     LoopStmt,
     MatchStmt,
     MemberExpr,
+    OwnershipExpr,
     Program,
     RaiseStmt,
     RangeExpr,
+    ReleaseStmt,
     ReturnStmt,
+    SpawnExpr,
     TensorExpr,
     TryPropagateExpr,
     TypeDecl,
@@ -36,6 +40,7 @@ from compiler.parser.ast_nodes import (
     VarDecl,
     WhileStmt,
 )
+from compiler.semantic.borrow_checker import BorrowChecker
 
 INTEGER_TYPES = {
     "Int",
@@ -93,7 +98,7 @@ def is_type_compatible(expected: str, actual: str) -> bool:
         return True
     if exp.startswith("List[") and exp.endswith("]") and act.startswith("List[") and act.endswith("]"):
         return is_type_compatible(exp[5:-1], act[5:-1])
-    for generic_root in ("Result", "Option", "Map"):
+    for generic_root in ("Result", "Option", "Map", "Task", "Channel"):
         if (exp == generic_root or exp.startswith(f"{generic_root}[")) and (
             act == generic_root or act.startswith(f"{generic_root}[")
         ):
@@ -263,6 +268,13 @@ class SemanticAnalyzer:
             Symbol("io_append_text", "builtin", "Bool", False, "builtin", 0, 0, ["String", "String"]),
             Symbol("io_file_exists", "builtin", "Bool", False, "builtin", 0, 0, ["String"]),
             Symbol("io_delete_file", "builtin", "Bool", False, "builtin", 0, 0, ["String"]),
+            # Generation 3 Structured Concurrency & Channel Built-ins
+            Symbol("channel_new", "builtin", "Channel", False, "builtin", 0, 0, []),
+            Symbol("channel_send", "builtin", "Bool", False, "builtin", 0, 0, ["Channel", "Any"]),
+            Symbol("channel_recv", "builtin", "Any", False, "builtin", 0, 0, ["Channel"]),
+            Symbol("channel_len", "builtin", "Int", False, "builtin", 0, 0, ["Channel"]),
+            Symbol("task_await", "builtin", "Any", False, "builtin", 0, 0, ["Task"]),
+            Symbol("sleep_ms", "builtin", "Void", False, "builtin", 0, 0, ["Int"]),
             # Extended Math Built-ins
             Symbol("floor", "builtin", "Int", False, "builtin", 0, 0, ["Float64"]),
             Symbol("ceil", "builtin", "Int", False, "builtin", 0, 0, ["Float64"]),
@@ -330,6 +342,8 @@ class SemanticAnalyzer:
             Symbol("World", "builtin", "World", False, "builtin", 0, 0, [], {"name": "String", "kind": "String", "terrain": "String", "weather": "String", "physics": "String", "ai_controller": "String", "tick_count": "Int", "sim_time": "Float64", "entity_count": "Int", "checksum": "Int", "status": "String"}),
             Symbol("Agent", "builtin", "Agent", False, "builtin", 0, 0, [], {"name": "String", "kind": "String", "model": "String", "memory": "String", "goal": "String", "autonomy": "String", "observe": "String", "control": "String", "capabilities": "List[String]", "memory_count": "Int", "plan_steps": "Int", "audit_count": "Int", "status": "String"}),
             Symbol("NPC", "builtin", "NPC", False, "builtin", 0, 0, [], {"name": "String", "kind": "String", "intelligence": "String", "memory": "String", "behavior": "String", "perception": "List[String]", "state": "String", "last_action": "String", "x": "Float64", "y": "Float64", "z": "Float64"}),
+            Symbol("Task", "builtin", "Task", False, "builtin", 0, 0, [], {"done": "Bool"}),
+            Symbol("Channel", "builtin", "Channel", False, "builtin", 0, 0, [], {"len": "Int"}),
         ]
         for b in builtins:
             self.builtin_scope.define(b)
@@ -337,6 +351,10 @@ class SemanticAnalyzer:
     def analyze(self, program: Program) -> List[Symbol]:
         for stmt in program.statements:
             self._check_stmt(stmt)
+        BorrowChecker(
+            source="\n".join(self.source_lines),
+            filename=self.filename,
+        ).check(program)
         return self.recorded_symbols
 
     def _push_scope(self, name: str) -> None:
@@ -389,6 +407,8 @@ class SemanticAnalyzer:
             self._infer_expr(node.message_expr)
         elif isinstance(node, ReturnStmt):
             self._check_return_stmt(node)
+        elif isinstance(node, ReleaseStmt):
+            self._infer_expr(node.target)
         elif isinstance(node, ExprStmt):
             self._infer_expr(node.expression)
 
@@ -894,6 +914,23 @@ class SemanticAnalyzer:
             if inner_t.startswith("Option[") and inner_t.endswith("]"):
                 return normalize_type(inner_t[7:-1].strip())
             return "Any"
+
+        if isinstance(expr, OwnershipExpr):
+            return self._infer_expr(expr.operand)
+
+        if isinstance(expr, SpawnExpr):
+            inner_t = self._infer_expr(expr.expr)
+            if inner_t == "Any":
+                return "Task"
+            return f"Task[{inner_t}]"
+
+        if isinstance(expr, AwaitExpr):
+            inner_t = self._infer_expr(expr.expr)
+            if inner_t.startswith("Task[") and inner_t.endswith("]"):
+                return normalize_type(inner_t[5:-1].strip())
+            if inner_t == "Task":
+                return "Any"
+            return inner_t
 
         if isinstance(expr, UnaryExpr):
             op_type = self._infer_expr(expr.operand)

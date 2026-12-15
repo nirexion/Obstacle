@@ -7,6 +7,7 @@ from compiler.parser.ast_nodes import (
     ASTNode,
     AttemptStmt,
     AssignStmt,
+    AwaitExpr,
     BinaryExpr,
     BreakStmt,
     CallArg,
@@ -31,11 +32,14 @@ from compiler.parser.ast_nodes import (
     MatchStmt,
     MemberExpr,
     ModuleDecl,
+    OwnershipExpr,
     Param,
     Program,
     RaiseStmt,
     RangeExpr,
+    ReleaseStmt,
     ReturnStmt,
+    SpawnExpr,
     TensorExpr,
     TryPropagateExpr,
     TypeDecl,
@@ -191,6 +195,8 @@ class Parser:
     def _parse_top_level_stmt(self) -> Optional[ASTNode]:
         if self._check(TokenType.IMPORT):
             return self._parse_import_decl()
+        if self._check(TokenType.ASYNC):
+            return self._parse_fn_decl()
         if self._check(TokenType.FN, TokenType.ACTION):
             return self._parse_fn_decl()
         if self._check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA):
@@ -499,6 +505,10 @@ class Parser:
         return generics
 
     def _parse_fn_decl(self) -> FnDecl:
+        is_async = False
+        start_tok = self._current()
+        if self._match(TokenType.ASYNC):
+            is_async = True
         fn_tok = self._advance() if self._check(TokenType.FN, TokenType.ACTION) else self._expect(TokenType.FN, "Expected 'fn' or 'action'")
         name_tok = self._expect(TokenType.IDENTIFIER, f"Expected function name after '{fn_tok.lexeme}'")
         generic_params = self._parse_optional_generic_params()
@@ -532,14 +542,15 @@ class Parser:
         )
         body = self._parse_block()
         return FnDecl(
-            line=fn_tok.line,
-            column=fn_tok.column,
+            line=start_tok.line,
+            column=start_tok.column,
             name=name_tok.lexeme,
             params=params,
             return_type=return_type,
             body=body,
             return_type_explicit=return_type_explicit,
             generic_params=generic_params,
+            is_async=is_async,
         )
 
     def _parse_param(self) -> Param:
@@ -646,7 +657,7 @@ class Parser:
             return self._parse_raise_stmt()
         if self._check(TokenType.RETURN):
             return self._parse_return_stmt()
-        if self._check(TokenType.FN, TokenType.ACTION):
+        if self._check(TokenType.ASYNC, TokenType.FN, TokenType.ACTION):
             return self._parse_fn_decl()
         if self._check(TokenType.TYPE, TokenType.STRUCT, TokenType.DATA):
             return self._parse_type_decl()
@@ -658,7 +669,7 @@ class Parser:
             rel_tok = self._advance()
             target_expr = self._parse_expression()
             self._expect_statement_end("Expected newline after 'release' statement")
-            return ExprStmt(line=rel_tok.line, column=rel_tok.column, expression=target_expr)
+            return ReleaseStmt(line=rel_tok.line, column=rel_tok.column, target=target_expr)
         return self._parse_assignment_or_expr_stmt()
 
     def _parse_var_decl(self) -> ASTNode:
@@ -1032,13 +1043,35 @@ class Parser:
             op = self._advance()
             operand = self._parse_unary()
             return UnaryExpr(line=op.line, column=op.column, operator=op.lexeme, operand=operand)
+        if self._check(TokenType.AWAIT):
+            op = self._advance()
+            operand = self._parse_unary()
+            return AwaitExpr(line=op.line, column=op.column, expr=operand)
+        if (
+            self._check(TokenType.IDENTIFIER)
+            and self._current().lexeme == "spawn"
+            and self._peek().type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER, TokenType.LPAREN)
+        ):
+            op = self._advance()
+            operand = self._parse_unary()
+            return SpawnExpr(line=op.line, column=op.column, expr=operand)
+        if (
+            self._check(TokenType.IDENTIFIER)
+            and self._current().lexeme == "borrow"
+            and self._peek().type == TokenType.MUT
+        ):
+            op = self._advance()
+            self._advance()  # consume 'mut'
+            operand = self._parse_unary()
+            return OwnershipExpr(line=op.line, column=op.column, op="borrow_mut", operand=operand)
         if (
             self._check(TokenType.IDENTIFIER)
             and self._current().lexeme in ("borrow", "own", "share")
             and self._peek().type in (TokenType.IDENTIFIER, TokenType.TYPE_IDENTIFIER, TokenType.LPAREN, TokenType.STRING_LITERAL)
         ):
-            self._advance()
-            return self._parse_unary()
+            op = self._advance()
+            operand = self._parse_unary()
+            return OwnershipExpr(line=op.line, column=op.column, op=op.lexeme, operand=operand)
         return self._parse_postfix()
 
     def _has_generic_call_args(self) -> bool:

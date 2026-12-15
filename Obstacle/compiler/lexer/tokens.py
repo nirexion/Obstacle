@@ -190,6 +190,8 @@ TYPE_KEYWORDS = {
     "Scene",
     "Simulation",
     "Error",
+    "Task",
+    "Channel",
 }
 
 

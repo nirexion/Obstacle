@@ -45,6 +45,8 @@ packages = [
     "compiler.parser",
     "compiler.semantic",
     "compiler.ir",
+    "compiler.codegen",
+    "compiler.pkg",
     "compiler.formatter",
     "compiler.linter",
     "compiler.modules",

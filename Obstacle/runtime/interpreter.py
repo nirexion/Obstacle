@@ -1,15 +1,57 @@
 """OBSTACLE Runtime Environment, Tensor Engine prototype, and OBIR Virtual Machine Interpreter."""
 
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 import json
 import math
 import os
 from pathlib import Path
+import queue
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from compiler.diagnostics.errors import ObstacleRuntimeError
 from compiler.ir.obir import OBIRGenerator, OBIRInstruction, OBIRModule
 from compiler.parser.ast_nodes import Program
 from runtime.engine import EngineRuntimeState, execute_engine_builtin
+
+
+class ObstacleTask:
+    """First-class concurrent task backed by a real worker-thread Future."""
+
+    def __init__(self, future: Future) -> None:
+        self._future = future
+
+    @property
+    def done(self) -> bool:
+        return self._future.done()
+
+    def await_result(self) -> Any:
+        return self._future.result()
+
+    def __repr__(self) -> str:
+        status = "done" if self.done else "running"
+        return f"Task({status})"
+
+
+class ObstacleChannel:
+    """Thread-safe FIFO message-passing channel for structured concurrency."""
+
+    def __init__(self) -> None:
+        self._queue: queue.Queue = queue.Queue()
+
+    def send(self, value: Any) -> bool:
+        self._queue.put(value)
+        return True
+
+    def recv(self) -> Any:
+        return self._queue.get()
+
+    def length(self) -> int:
+        return self._queue.qsize()
+
+    def __repr__(self) -> str:
+        return f"Channel(len={self.length()})"
 
 
 @dataclass
@@ -209,9 +251,16 @@ class Interpreter:
         self.filename = filename
         self.global_scope = LexicalScope()
         self.stdout: List[str] = []
+        self._stdout_lock = threading.Lock()
+        self._executor: Optional[ThreadPoolExecutor] = None
         self.step_count = 0
         self.module: Optional[OBIRModule] = None
         self.engine_state = EngineRuntimeState()
+
+    def _get_executor(self) -> ThreadPoolExecutor:
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="obs_task")
+        return self._executor
 
     def _source_line(self, line_num: int) -> Optional[str]:
         if 1 <= line_num <= len(self.source_lines):
@@ -241,11 +290,16 @@ class Interpreter:
     def execute_obir(self, obir_module: OBIRModule) -> ExecutionResult:
         """Executes a compiled OBIRModule instruction stream directly."""
         self.module = obir_module
-        ret_val = self._run_instruction_stream(
-            instructions=obir_module.entry_instructions,
-            initial_scope=self.global_scope,
-            current_fn_return_type=None,
-        )
+        try:
+            ret_val = self._run_instruction_stream(
+                instructions=obir_module.entry_instructions,
+                initial_scope=self.global_scope,
+                current_fn_return_type=None,
+            )
+        finally:
+            if self._executor is not None:
+                self._executor.shutdown(wait=True)
+                self._executor = None
 
         snapshot: Dict[str, str] = {}
         for k, v in self.global_scope.values.items():
@@ -524,6 +578,16 @@ class Interpreter:
                             registers[inst.dest] = obj.ndim
                         else:
                             raise self._runtime_error(f"Cannot access property '{prop_name}' on Tensor", inst)
+                    elif isinstance(obj, ObstacleTask):
+                        if prop_name == "done":
+                            registers[inst.dest] = obj.done
+                        else:
+                            raise self._runtime_error(f"Cannot access property '{prop_name}' on Task", inst)
+                    elif isinstance(obj, ObstacleChannel):
+                        if prop_name == "len":
+                            registers[inst.dest] = obj.length()
+                        else:
+                            raise self._runtime_error(f"Cannot access property '{prop_name}' on Channel", inst)
                     else:
                         raise self._runtime_error(f"Cannot access property '{prop_name}'", inst)
                 elif op == "SET_FIELD":
@@ -549,6 +613,34 @@ class Interpreter:
                             arg_vals.append(read_reg(raw_arg, inst))
 
                     registers[inst.dest] = self._exec_call(callee_name, arg_vals, arg_names, inst)
+                elif op == "SPAWN":
+                    callee_name = inst.operands[0]
+                    raw_args = inst.operands[1:]
+                    arg_vals = []
+                    arg_names = []
+                    for raw_arg in raw_args:
+                        if "=" in raw_arg and not raw_arg.startswith("%"):
+                            k, r = raw_arg.split("=", 1)
+                            arg_names.append(k)
+                            arg_vals.append(read_reg(r, inst))
+                        else:
+                            arg_names.append(None)
+                            arg_vals.append(read_reg(raw_arg, inst))
+
+                    if callee_name == "__obs_wrap_task":
+                        wrapped = arg_vals[0] if arg_vals else None
+                        fut = self._get_executor().submit(lambda v=wrapped: v)
+                    else:
+                        fut = self._get_executor().submit(
+                            self._exec_call, callee_name, list(arg_vals), list(arg_names), inst
+                        )
+                    registers[inst.dest] = ObstacleTask(fut)
+                elif op == "AWAIT":
+                    task_val = read_reg(inst.operands[0], inst)
+                    if isinstance(task_val, ObstacleTask):
+                        registers[inst.dest] = task_val.await_result()
+                    else:
+                        registers[inst.dest] = task_val
 
                 pc += 1
             except ObstacleRuntimeError as exc:
@@ -669,7 +761,8 @@ class Interpreter:
         # --- Core & Beginner Built-ins ---
         if name in ("print", "show"):
             rendered = " ".join(format_obstacle_value(v) for v in arg_vals)
-            self.stdout.append(rendered)
+            with self._stdout_lock:
+                self.stdout.append(rendered)
             return None
         if name == "range":
             if len(arg_vals) == 1:
@@ -723,6 +816,10 @@ class Interpreter:
                 return "Map"
             if isinstance(v, ObstacleTensor):
                 return "Tensor"
+            if isinstance(v, ObstacleTask):
+                return "Task"
+            if isinstance(v, ObstacleChannel):
+                return "Channel"
             if isinstance(v, ObstacleStructInstance):
                 return v.type_name
             return "Void"
@@ -889,6 +986,32 @@ class Interpreter:
                 p.unlink()
                 return True
             return False
+
+        # --- Structured Concurrency & Channel Built-ins ---
+        if name == "channel_new":
+            return ObstacleChannel()
+        if name == "channel_send":
+            ch = arg_vals[0]
+            if not isinstance(ch, ObstacleChannel):
+                raise self._runtime_error("channel_send() expects a Channel as its first argument", inst)
+            return ch.send(arg_vals[1])
+        if name == "channel_recv":
+            ch = arg_vals[0]
+            if not isinstance(ch, ObstacleChannel):
+                raise self._runtime_error("channel_recv() expects a Channel argument", inst)
+            return ch.recv()
+        if name == "channel_len":
+            ch = arg_vals[0]
+            if not isinstance(ch, ObstacleChannel):
+                raise self._runtime_error("channel_len() expects a Channel argument", inst)
+            return ch.length()
+        if name == "task_await":
+            t = arg_vals[0]
+            return t.await_result() if isinstance(t, ObstacleTask) else t
+        if name == "sleep_ms":
+            ms = max(0, int(arg_vals[0]))
+            time.sleep(ms / 1000.0)
+            return None
 
         # --- Extended Math Built-ins ---
         if name == "floor":

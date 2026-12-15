@@ -19,7 +19,9 @@ from compiler.semantic.analyzer import SemanticAnalyzer
 from runtime.interpreter import (
     Interpreter,
     LexicalScope,
+    ObstacleChannel,
     ObstacleStructInstance,
+    ObstacleTask,
     ObstacleTensor,
     format_obstacle_value,
 )
@@ -967,6 +969,34 @@ class OBIRDebugger:
                 self.vm_helper.stdout = self.stdout
                 frame.registers[inst.dest] = self.vm_helper._exec_call(
                     callee_name, arg_vals, arg_names, inst
+                )
+            elif op == "SPAWN":
+                callee_name = inst.operands[0]
+                raw_args = inst.operands[1:]
+                arg_vals = []
+                arg_names = []
+                for raw_arg in raw_args:
+                    if "=" in raw_arg and not raw_arg.startswith("%"):
+                        k, r = raw_arg.split("=", 1)
+                        arg_names.append(k)
+                        arg_vals.append(self._read_reg(frame, r, inst))
+                    else:
+                        arg_names.append(None)
+                        arg_vals.append(self._read_reg(frame, raw_arg, inst))
+                self.vm_helper.stdout = self.stdout
+                self.vm_helper.global_scope = self.global_scope
+                if callee_name == "__obs_wrap_task":
+                    wrapped = arg_vals[0] if arg_vals else None
+                    fut = self.vm_helper._get_executor().submit(lambda v=wrapped: v)
+                else:
+                    fut = self.vm_helper._get_executor().submit(
+                        self.vm_helper._exec_call, callee_name, list(arg_vals), list(arg_names), inst
+                    )
+                frame.registers[inst.dest] = ObstacleTask(fut)
+            elif op == "AWAIT":
+                task_val = self._read_reg(frame, inst.operands[0], inst)
+                frame.registers[inst.dest] = (
+                    task_val.await_result() if isinstance(task_val, ObstacleTask) else task_val
                 )
 
             frame.pc += 1

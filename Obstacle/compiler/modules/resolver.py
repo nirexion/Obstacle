@@ -24,6 +24,7 @@ from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
     AttemptStmt,
+    AwaitExpr,
     BinaryExpr,
     CallArg,
     CallExpr,
@@ -43,10 +44,13 @@ from compiler.parser.ast_nodes import (
     MatchStmt,
     MemberExpr,
     ModuleDecl,
+    OwnershipExpr,
     Program,
     RaiseStmt,
     RangeExpr,
+    ReleaseStmt,
     ReturnStmt,
+    SpawnExpr,
     TensorExpr,
     TryPropagateExpr,
     TypeDecl,
@@ -55,6 +59,7 @@ from compiler.parser.ast_nodes import (
     WhileStmt,
 )
 from compiler.parser.parser import Parser
+from compiler.pkg.manager import discover_package_search_paths
 from compiler.semantic.analyzer import SemanticAnalyzer, Symbol
 
 
@@ -135,7 +140,11 @@ class ModuleResolver:
     ) -> Optional[str]:
         """Resolves a module specifier (`math_utils`, `std.text`, `pkg.vec`, `"lib/math.obs"`) to an absolute file path."""
         candidates: List[Path] = []
-        dirs_to_check = [importing_dir] + [d for d in self.search_paths if d != importing_dir]
+        pkg_dirs = discover_package_search_paths(importing_dir) if importing_dir else []
+        dirs_to_check = [importing_dir]
+        for d in self.search_paths + pkg_dirs:
+            if d and d not in dirs_to_check:
+                dirs_to_check.append(d)
 
         clean_spec = module_spec.strip()
         if clean_spec.endswith(".obs"):
@@ -149,10 +158,14 @@ class ModuleResolver:
             for sp in specs:
                 slash_rel = sp.replace(".", os.sep) + ".obs"
                 flat_rel = sp + ".obs"
+                pkg_index_rel = os.path.join(sp.replace(".", os.sep), "src", f"{sp.split('.')[-1]}.obs")
+                pkg_lib_rel = os.path.join(sp.replace(".", os.sep), "src", "lib.obs")
                 for d in dirs_to_check:
                     candidates.append((Path(d) / slash_rel).resolve())
                     if flat_rel != slash_rel:
                         candidates.append((Path(d) / flat_rel).resolve())
+                    candidates.append((Path(d) / pkg_index_rel).resolve())
+                    candidates.append((Path(d) / pkg_lib_rel).resolve())
 
         for cand in candidates:
             cand_str = str(cand)
@@ -445,6 +458,7 @@ class ModuleResolver:
                 body=[cls._rewrite_qualified_access(s, module_aliases) for s in node.body],
                 return_type_explicit=node.return_type_explicit,
                 generic_params=list(node.generic_params),
+                is_async=node.is_async,
             )
         if isinstance(node, VarDecl):
             return VarDecl(
@@ -548,6 +562,12 @@ class ModuleResolver:
                 column=node.column,
                 value=cls._rewrite_qualified_access(node.value, module_aliases) if node.value else None,
             )
+        if isinstance(node, ReleaseStmt):
+            return ReleaseStmt(
+                line=node.line,
+                column=node.column,
+                target=cls._rewrite_qualified_access(node.target, module_aliases),
+            )
         if isinstance(node, ExprStmt):
             return ExprStmt(
                 line=node.line,
@@ -586,6 +606,25 @@ class ModuleResolver:
             )
         if isinstance(node, TryPropagateExpr):
             return TryPropagateExpr(
+                line=node.line,
+                column=node.column,
+                expr=cls._rewrite_qualified_access(node.expr, module_aliases),
+            )
+        if isinstance(node, OwnershipExpr):
+            return OwnershipExpr(
+                line=node.line,
+                column=node.column,
+                op=node.op,
+                operand=cls._rewrite_qualified_access(node.operand, module_aliases),
+            )
+        if isinstance(node, SpawnExpr):
+            return SpawnExpr(
+                line=node.line,
+                column=node.column,
+                expr=cls._rewrite_qualified_access(node.expr, module_aliases),
+            )
+        if isinstance(node, AwaitExpr):
+            return AwaitExpr(
                 line=node.line,
                 column=node.column,
                 expr=cls._rewrite_qualified_access(node.expr, module_aliases),

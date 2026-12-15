@@ -8,6 +8,7 @@ from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
     AttemptStmt,
+    AwaitExpr,
     BinaryExpr,
     BreakStmt,
     CallExpr,
@@ -25,10 +26,13 @@ from compiler.parser.ast_nodes import (
     LoopStmt,
     MatchStmt,
     MemberExpr,
+    OwnershipExpr,
     Program,
     RaiseStmt,
     RangeExpr,
+    ReleaseStmt,
     ReturnStmt,
+    SpawnExpr,
     TensorExpr,
     TryPropagateExpr,
     TypeDecl,
@@ -93,6 +97,8 @@ OBIR_OPCODE_SPEC: Dict[str, Tuple[bool, int, Optional[int]]] = {
     "LIST_NEW": (True, 0, None),
     "DEF_TYPE": (True, 1, None),
     "CALL": (True, 1, None),
+    "SPAWN": (True, 1, None),
+    "AWAIT": (True, 1, 1),
 }
 
 
@@ -961,6 +967,8 @@ class OBIRGenerator:
                 self._emit("RET", operands=[ret_reg], line=node.line, column=node.column)
             else:
                 self._emit("RET_VOID", line=node.line, column=node.column)
+        elif isinstance(node, ReleaseStmt):
+            self._lower_expr(node.target)
         elif isinstance(node, ExprStmt):
             self._lower_expr(node.expression)
 
@@ -1045,6 +1053,49 @@ class OBIRGenerator:
                 "TRY_UNWRAP",
                 dest=reg,
                 operands=[val_reg],
+                type_tag="Any",
+                line=expr.line,
+                column=expr.column,
+            )
+            return reg
+
+        if isinstance(expr, OwnershipExpr):
+            return self._lower_expr(expr.operand)
+
+        if isinstance(expr, SpawnExpr):
+            reg = self._new_temp()
+            if isinstance(expr.expr, CallExpr) and isinstance(expr.expr.callee, IdentifierExpr):
+                arg_regs: List[str] = []
+                for a in expr.expr.args:
+                    r = self._lower_expr(a.value)
+                    arg_regs.append(f"{a.name}={r}" if a.name else r)
+                self._emit(
+                    "SPAWN",
+                    dest=reg,
+                    operands=[expr.expr.callee.name, *arg_regs],
+                    type_tag="Task",
+                    line=expr.line,
+                    column=expr.column,
+                )
+                return reg
+            val_reg = self._lower_expr(expr.expr)
+            self._emit(
+                "SPAWN",
+                dest=reg,
+                operands=["__obs_wrap_task", val_reg],
+                type_tag="Task",
+                line=expr.line,
+                column=expr.column,
+            )
+            return reg
+
+        if isinstance(expr, AwaitExpr):
+            task_reg = self._lower_expr(expr.expr)
+            reg = self._new_temp()
+            self._emit(
+                "AWAIT",
+                dest=reg,
+                operands=[task_reg],
                 type_tag="Any",
                 line=expr.line,
                 column=expr.column,

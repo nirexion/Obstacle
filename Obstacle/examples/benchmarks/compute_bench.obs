@@ -1,0 +1,35 @@
+# OBSTACLE Generation 3 Compute Benchmark
+# Demonstrates unboxed Native AOT (-O3) performance on prime counting & iterative workloads.
+module compute_bench
+
+action is_prime(n: Int) -> Bool:
+    when n < 2:
+        return false
+    when n == 2:
+        return true
+    when n % 2 == 0:
+        return false
+    change d: Int = 3
+    while d * d <= n:
+        when n % d == 0:
+            return false
+        d += 2
+    return true
+
+action count_primes(limit: Int) -> Int:
+    change total: Int = 0
+    for n in 2..=limit:
+        when is_prime(n):
+            total += 1
+    return total
+
+action sum_squares_mod(iterations: Int) -> Int:
+    change acc: Int = 0
+    for i in 1..=iterations:
+        acc = (acc + (i * i) % 997) % 1000000007
+    return acc
+
+store primes = count_primes(100000)
+store checksum = sum_squares_mod(2000000)
+show("Primes <= 100000: " + str(primes))
+show("Checksum(2M): " + str(checksum))

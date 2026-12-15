@@ -19,6 +19,7 @@ from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
     AttemptStmt,
+    AwaitExpr,
     BinaryExpr,
     BreakStmt,
     CallExpr,
@@ -37,10 +38,13 @@ from compiler.parser.ast_nodes import (
     LoopStmt,
     MatchStmt,
     MemberExpr,
+    OwnershipExpr,
     Program,
     RaiseStmt,
     RangeExpr,
+    ReleaseStmt,
     ReturnStmt,
+    SpawnExpr,
     TensorExpr,
     TryPropagateExpr,
     TypeDecl,
@@ -217,10 +221,11 @@ class ObstacleFormatter:
                 param_parts.append(p_str)
             params_str = ", ".join(param_parts)
             gen_part = f"<{', '.join(node.generic_params)}>" if node.generic_params else ""
+            async_prefix = "async " if node.is_async else ""
             if node.return_type_explicit:
-                header = f"{prefix}fn {node.name}{gen_part}({params_str}) -> {node.return_type}:"
+                header = f"{prefix}{async_prefix}fn {node.name}{gen_part}({params_str}) -> {node.return_type}:"
             else:
-                header = f"{prefix}action {node.name}{gen_part}({params_str}):"
+                header = f"{prefix}{async_prefix}action {node.name}{gen_part}({params_str}):"
             out_lines.append(attach_inline(header, node.line))
             for body_stmt in node.body:
                 self._format_stmt(
@@ -405,6 +410,11 @@ class ObstacleFormatter:
                 out_lines.append(attach_inline(f"{prefix}return {val_str}", node.line))
             return
 
+        if isinstance(node, ReleaseStmt):
+            target_str = self._format_expr(node.target)
+            out_lines.append(attach_inline(f"{prefix}release {target_str}", node.line))
+            return
+
         if isinstance(node, ExprStmt):
             expr_str = self._format_expr(node.expression)
             out_lines.append(attach_inline(f"{prefix}{expr_str}", node.line))
@@ -449,6 +459,19 @@ class ObstacleFormatter:
         if isinstance(expr, TryPropagateExpr):
             inner = self._format_expr(expr.expr, parent_prec=9)
             return f"{inner}?"
+
+        if isinstance(expr, OwnershipExpr):
+            op_kw = "borrow mut" if expr.op == "borrow_mut" else expr.op
+            inner = self._format_expr(expr.operand, parent_prec=8)
+            return f"{op_kw} {inner}"
+
+        if isinstance(expr, SpawnExpr):
+            inner = self._format_expr(expr.expr, parent_prec=8)
+            return f"spawn {inner}"
+
+        if isinstance(expr, AwaitExpr):
+            inner = self._format_expr(expr.expr, parent_prec=8)
+            return f"await {inner}"
 
         if isinstance(expr, UnaryExpr):
             unary_prec = 8

@@ -19,6 +19,7 @@ from compiler.parser.ast_nodes import (
     ASTNode,
     AssignStmt,
     AttemptStmt,
+    AwaitExpr,
     BinaryExpr,
     BreakStmt,
     CallExpr,
@@ -35,10 +36,13 @@ from compiler.parser.ast_nodes import (
     LoopStmt,
     MatchStmt,
     MemberExpr,
+    OwnershipExpr,
     Program,
     RaiseStmt,
     RangeExpr,
+    ReleaseStmt,
     ReturnStmt,
+    SpawnExpr,
     TensorExpr,
     TryPropagateExpr,
     UnaryExpr,
@@ -354,6 +358,10 @@ class ObstacleLinter:
                 self._lint_expr(node.value, scope)
             return
 
+        if isinstance(node, ReleaseStmt):
+            self._lint_expr(node.target, scope)
+            return
+
         if isinstance(node, ExprStmt):
             self._lint_expr(node.expression, scope)
             return
@@ -395,6 +403,14 @@ class ObstacleLinter:
             return
 
         if isinstance(expr, TryPropagateExpr):
+            self._lint_expr(expr.expr, scope)
+            return
+
+        if isinstance(expr, OwnershipExpr):
+            self._lint_expr(expr.operand, scope)
+            return
+
+        if isinstance(expr, (SpawnExpr, AwaitExpr)):
             self._lint_expr(expr.expr, scope)
             return
 

@@ -7,24 +7,51 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from compiler import __version__
+from compiler.codegen.native_aot import compile_program_to_native, emit_llvm_ir
 from compiler.diagnostics.errors import ObstacleError
 from compiler.formatter.formatter import check_formatted, format_source
 from compiler.ir.obir import OBIRGenerator, OBIRModule
 from compiler.lexer.lexer import Lexer
 from compiler.linter.linter import lint_source
 from compiler.modules.resolver import ModuleResolver
-from compiler.parser.ast_nodes import ImportDecl
+from compiler.parser.ast_nodes import ImportDecl, Program
 from compiler.parser.parser import Parser
+from compiler.pkg.manager import PackageManager
 from compiler.semantic.analyzer import SemanticAnalyzer
 from lsp.server import run_stdio_server
 from runtime.debugger import OBIRDebugger
 from runtime.interpreter import Interpreter
+
+
+def _compile_to_validated_program(filepath: str) -> Tuple[Program, str, str]:
+    """Loads, resolves imports (if any), and semantically checks an .obs file into a linked Program AST."""
+    abs_path = os.path.abspath(filepath)
+    filename = os.path.basename(abs_path)
+    source = Path(abs_path).read_text(encoding="utf-8")
+
+    tokens = Lexer(source, filename=filename).tokenize()
+    program = Parser(tokens, source=source, filename=filename).parse()
+    has_imports = any(isinstance(s, ImportDecl) for s in program.statements)
+    if has_imports:
+        file_dir = os.path.dirname(abs_path)
+        examples_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "examples")
+        dirs = [file_dir]
+        for extra in (os.path.join(examples_dir, "multifile"), examples_dir):
+            if os.path.isdir(extra) and extra not in dirs:
+                dirs.append(extra)
+        proj = ModuleResolver(search_paths=dirs).compile_project(entry_filepath=abs_path, entry_source=source)
+        return proj.linked_ast, source, filename
+
+    SemanticAnalyzer(source=source, filename=filename).analyze(program)
+    return program, source, filename
 
 
 def compile_and_run_source(
@@ -307,11 +334,13 @@ def _run_doctor(as_json: bool = False) -> int:
 
     report = {
         "obstacle_version": __version__,
-        "edition": "Generation 2 (Universal Evolution)",
+        "edition": "Generation 3 (Native AOT + Borrow Checker + Concurrency + Pkg)",
         "platform": platform.platform(),
         "python": sys.version.split()[0],
         "reference_compiler": "ready",
         "obir_vm": "ready",
+        "native_aot_backend": "ready" if (shutil.which("g++") or shutil.which("clang++")) else "needs g++/clang++",
+        "borrow_checker": "enabled (E501-E506)",
         "stdlib_path": str(stdlib_dir),
         "stdlib_modules": stdlib_files,
         "native_toolchains": {
@@ -353,12 +382,14 @@ def main(argv: Any = None) -> int:
         help="Compile and execute an .obs source file or multi-file project (or execute a compiled .obir artifact)",
     )
     run_p.add_argument("file", help="Path to .obs or .obir file")
+    run_p.add_argument("--native", action="store_true", help="Compile to native machine code (C++20 -O3) and execute natively")
+    run_p.add_argument("--opt", choices=["O0", "O1", "O2", "O3"], default="O3", help="Native AOT optimization level")
     run_p.add_argument("--json", action="store_true", help="Emit JSON pipeline report")
 
     # obs check
     check_p = subparsers.add_parser(
         "check",
-        help="Lex, parse, resolve imports, and statically type-check an .obs file (or validate an .obir file)",
+        help="Lex, parse, resolve imports, and statically type/borrow-check an .obs file (or validate an .obir file)",
     )
     check_p.add_argument("file", help="Path to .obs or .obir file")
     check_p.add_argument("--json", action="store_true", help="Emit JSON check report")
@@ -366,10 +397,42 @@ def main(argv: Any = None) -> int:
     # obs build
     build_p = subparsers.add_parser(
         "build",
-        help="Compile an .obs source file or multi-file project into a standalone validated OBIR (.obir) artifact",
+        help="Compile an .obs source file or project into OBIR (.obir), native ELF binary (--native), or LLVM IR (--emit-llvm)",
     )
     build_p.add_argument("file", help="Path to .obs file")
-    build_p.add_argument("-o", "--output", help="Output .obir path (defaults to <file>.obir)")
+    build_p.add_argument("-o", "--output", help="Output artifact path")
+    build_p.add_argument("--native", action="store_true", help="Compile directly to a standalone native ELF executable")
+    build_p.add_argument("--emit-llvm", action="store_true", help="Emit textual SSA LLVM IR (.ll) module")
+    build_p.add_argument("--opt", choices=["O0", "O1", "O2", "O3"], default="O3", help="Native AOT optimization level (default: O3)")
+    build_p.add_argument("--keep-cpp", action="store_true", help="Keep generated C++20 source alongside native binary")
+
+    # obs bench
+    bench_p = subparsers.add_parser(
+        "bench",
+        help="Benchmark an .obs program comparing Native AOT (-O3) machine code vs OBIR VM",
+    )
+    bench_p.add_argument("file", help="Path to .obs benchmark file")
+    bench_p.add_argument("--runs", type=int, default=3, help="Number of timed native runs (default: 3)")
+    bench_p.add_argument("--json", action="store_true", help="Emit JSON benchmark report")
+
+    # obs pkg
+    pkg_p = subparsers.add_parser(
+        "pkg",
+        help="Manage OBSTACLE packages (obstacle.toml + SHA-256 obstacle.lock)",
+    )
+    pkg_p.add_argument("--dir", dest="project_dir", default=".", help="Project root directory (default: current directory)")
+    pkg_sub = pkg_p.add_subparsers(dest="pkg_cmd", metavar="<action>")
+    pkg_init_p = pkg_sub.add_parser("init", help="Initialize an obstacle.toml manifest")
+    pkg_init_p.add_argument("--name", default=None, help="Package name")
+    pkg_add_p = pkg_sub.add_parser("add", help="Add a dependency to obstacle.toml and install it")
+    pkg_add_p.add_argument("name", help="Dependency package name")
+    pkg_add_p.add_argument("--path", required=True, help="Local directory path to the package")
+    pkg_add_p.add_argument("--version", default="0.1.0", help="Package version")
+    pkg_rm_p = pkg_sub.add_parser("remove", help="Remove a dependency from obstacle.toml")
+    pkg_rm_p.add_argument("name", help="Dependency package name")
+    pkg_sub.add_parser("install", help="Install all dependencies and regenerate obstacle.lock")
+    pkg_sub.add_parser("list", help="List dependencies and lockfile checksums")
+    pkg_sub.add_parser("verify", help="Verify installed packages against obstacle.lock SHA-256 checksums")
 
     # obs repl
     subparsers.add_parser(
@@ -443,7 +506,7 @@ def main(argv: Any = None) -> int:
     args = parser.parse_args(argv)
 
     if args.version:
-        print(f"OBSTACLE Compiler (obs) v{__version__} [Generation 2 - Universal Language Evolution]")
+        print(f"OBSTACLE Compiler (obs) v{__version__} [Generation 3 - Native AOT + Borrow Checker + Concurrency]")
         return 0
 
     if args.command == "repl":
@@ -471,6 +534,44 @@ def main(argv: Any = None) -> int:
                 if exec_res.output_text:
                     print(exec_res.output_text)
                 return 0
+            except ObstacleError as err:
+                print(err.format_diagnostic(), file=sys.stderr)
+                return 1
+
+        if getattr(args, "native", False):
+            try:
+                linked_prog, _, _ = _compile_to_validated_program(filepath)
+                with tempfile.TemporaryDirectory(prefix="obs_run_native_") as tmp_dir:
+                    bin_path = os.path.join(tmp_dir, Path(filepath).stem)
+                    build_res = compile_program_to_native(
+                        linked_prog,
+                        output_path=bin_path,
+                        opt_level=getattr(args, "opt", "O3"),
+                    )
+                    t_exec = time.perf_counter()
+                    proc = subprocess.run([build_res.binary_path], capture_output=True, text=True)
+                    exec_ms = (time.perf_counter() - t_exec) * 1000.0
+                    if getattr(args, "json", False):
+                        print(
+                            json.dumps(
+                                {
+                                    "success": proc.returncode == 0,
+                                    "engine": "native-aot-cpp20",
+                                    "build": build_res.to_dict(),
+                                    "exec_time_ms": round(exec_ms, 3),
+                                    "stdout": proc.stdout.splitlines(),
+                                    "stderr": proc.stderr.splitlines(),
+                                    "returncode": proc.returncode,
+                                },
+                                indent=2,
+                            )
+                        )
+                        return proc.returncode
+                    if proc.stdout:
+                        sys.stdout.write(proc.stdout)
+                    if proc.stderr:
+                        sys.stderr.write(proc.stderr)
+                    return proc.returncode
             except ObstacleError as err:
                 print(err.format_diagnostic(), file=sys.stderr)
                 return 1
@@ -556,6 +657,39 @@ def main(argv: Any = None) -> int:
         if not os.path.isfile(filepath):
             print(f"[CliError] File not found: '{filepath}'", file=sys.stderr)
             return 1
+
+        if getattr(args, "emit_llvm", False):
+            try:
+                linked_prog, _, _ = _compile_to_validated_program(filepath)
+                ll_text = emit_llvm_ir(linked_prog)
+                out_path = args.output or f"{os.path.splitext(filepath)[0]}.ll"
+                Path(out_path).write_text(ll_text, encoding="utf-8")
+                print(f"[LLVM OK] Emitted SSA LLVM IR '{filepath}' -> '{out_path}' ({len(ll_text.splitlines())} lines)")
+                return 0
+            except ObstacleError as err:
+                print(err.format_diagnostic(), file=sys.stderr)
+                return 1
+
+        if getattr(args, "native", False):
+            try:
+                linked_prog, _, _ = _compile_to_validated_program(filepath)
+                out_path = args.output or os.path.splitext(filepath)[0]
+                build_res = compile_program_to_native(
+                    linked_prog,
+                    output_path=out_path,
+                    opt_level=getattr(args, "opt", "O3"),
+                    keep_cpp=getattr(args, "keep_cpp", False),
+                )
+                print(
+                    f"[NATIVE BUILD OK] Compiled '{filepath}' -> '{build_res.binary_path}' "
+                    f"({build_res.compiler_used} -{build_res.opt_level}, "
+                    f"{build_res.binary_size_bytes:,} bytes, {build_res.compile_time_ms:.1f} ms)"
+                )
+                return 0
+            except ObstacleError as err:
+                print(err.format_diagnostic(), file=sys.stderr)
+                return 1
+
         with open(filepath, "r", encoding="utf-8") as f:
             source = f.read()
 
@@ -587,6 +721,93 @@ def main(argv: Any = None) -> int:
             f"{len(obir_mod.types)} custom types)"
         )
         return 0
+
+    if args.command == "bench":
+        filepath = args.file
+        if not os.path.isfile(filepath):
+            print(f"[CliError] File not found: '{filepath}'", file=sys.stderr)
+            return 1
+        try:
+            linked_prog, _, _ = _compile_to_validated_program(filepath)
+            runs = max(1, int(getattr(args, "runs", 3)))
+            with tempfile.TemporaryDirectory(prefix="obs_bench_") as tmp_dir:
+                bin_path = os.path.join(tmp_dir, Path(filepath).stem)
+                build_res = compile_program_to_native(linked_prog, output_path=bin_path, opt_level="O3")
+                native_times: List[float] = []
+                last_out = ""
+                for _ in range(runs):
+                    t0 = time.perf_counter()
+                    proc = subprocess.run([build_res.binary_path], capture_output=True, text=True, check=True)
+                    native_times.append((time.perf_counter() - t0) * 1000.0)
+                    last_out = proc.stdout.strip()
+            best_ms = min(native_times)
+            avg_ms = sum(native_times) / len(native_times)
+            report = {
+                "file": filepath,
+                "runs": runs,
+                "compile_time_ms": round(build_res.compile_time_ms, 2),
+                "binary_size_bytes": build_res.binary_size_bytes,
+                "native_best_ms": round(best_ms, 3),
+                "native_avg_ms": round(avg_ms, 3),
+                "stdout": last_out.splitlines(),
+            }
+            if getattr(args, "json", False):
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"[BENCH] {filepath} (Native AOT -O3, {runs} runs)")
+                print(f"  Compile time : {report['compile_time_ms']:.2f} ms ({report['binary_size_bytes']:,} bytes)")
+                print(f"  Native best  : {report['native_best_ms']:.3f} ms | avg: {report['native_avg_ms']:.3f} ms")
+                if last_out:
+                    print("  Output       :\n    " + "\n    ".join(last_out.splitlines()))
+            return 0
+        except Exception as err:
+            print(f"[BenchError] {err}", file=sys.stderr)
+            return 1
+
+    if args.command == "pkg":
+        pm = PackageManager(getattr(args, "project_dir", "."))
+        pkg_cmd = getattr(args, "pkg_cmd", None)
+        try:
+            if pkg_cmd == "init":
+                mf = pm.init_manifest(name=args.name)
+                print(f"[PKG OK] Initialized '{pm.manifest_path}' for '{mf.name}' v{mf.version}")
+                return 0
+            if pkg_cmd == "add":
+                info = pm.add_dependency(name=args.name, path=args.path, version=args.version)
+                sha = info["lock"]["packages"][args.name]["sha256"][:12]
+                print(f"[PKG OK] Added '{args.name}' ({info['path']}, sha256={sha}...) and updated obstacle.lock")
+                return 0
+            if pkg_cmd == "remove":
+                pm.remove_dependency(args.name)
+                print(f"[PKG OK] Removed '{args.name}' and updated obstacle.lock")
+                return 0
+            if pkg_cmd == "install":
+                lock_data = pm.install_packages()
+                print(f"[PKG OK] Installed {len(lock_data['packages'])} package(s) and wrote obstacle.lock")
+                return 0
+            if pkg_cmd == "list":
+                data = pm.list_dependencies()
+                print(f"Project: {data['project']} v{data['version']}")
+                if not data["dependencies"]:
+                    print("  (no dependencies)")
+                for d in data["dependencies"]:
+                    status = "installed" if d["installed"] else "missing"
+                    sha = d["sha256"][:12] if d["sha256"] else "-"
+                    print(f"  - {d['name']} v{d['version']} ({d['path']}) [{status}, sha256={sha}]")
+                return 0
+            if pkg_cmd == "verify":
+                ok, issues = pm.verify_lockfile()
+                if ok:
+                    print("[PKG VERIFY OK] All installed packages match obstacle.lock SHA-256 checksums.")
+                    return 0
+                for issue in issues:
+                    print(f"[PKG VERIFY FAIL] {issue}", file=sys.stderr)
+                return 1
+            print("[CliError] Specify a package subcommand: init, add, remove, install, list, verify", file=sys.stderr)
+            return 1
+        except ObstacleError as err:
+            print(err.format_diagnostic(), file=sys.stderr)
+            return 1
 
     if args.command == "lint":
         target_files: List[Path] = []

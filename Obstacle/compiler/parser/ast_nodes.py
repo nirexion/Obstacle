@@ -65,6 +65,7 @@ class FnDecl(ASTNode):
     body: List[ASTNode]
     return_type_explicit: bool = True
     generic_params: List[str] = field(default_factory=list)
+    is_async: bool = False
 
     def to_dict(self) -> dict:
         data = {
@@ -78,6 +79,8 @@ class FnDecl(ASTNode):
         }
         if self.generic_params:
             data["generic_params"] = self.generic_params
+        if self.is_async:
+            data["is_async"] = True
         return data
 
 
@@ -554,6 +557,60 @@ class TensorExpr(ASTNode):
         return {
             "kind": "TensorExpr",
             "data": self.data_expr.to_dict(),
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class OwnershipExpr(ASTNode):
+    op: str  # "own", "borrow", "borrow_mut", "share"
+    operand: ASTNode
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "OwnershipExpr",
+            "op": self.op,
+            "operand": self.operand.to_dict(),
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class ReleaseStmt(ASTNode):
+    target: ASTNode
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "ReleaseStmt",
+            "target": self.target.to_dict(),
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class SpawnExpr(ASTNode):
+    expr: ASTNode
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "SpawnExpr",
+            "expr": self.expr.to_dict(),
+            "line": self.line,
+            "column": self.column,
+        }
+
+
+@dataclass
+class AwaitExpr(ASTNode):
+    expr: ASTNode
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "AwaitExpr",
+            "expr": self.expr.to_dict(),
             "line": self.line,
             "column": self.column,
         }
